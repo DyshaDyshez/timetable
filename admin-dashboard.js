@@ -510,10 +510,15 @@ function renderSalary() {
                                 💰 +АВАНС</button>`;
         }
 
+        // ★ Если выплачено, берем фактическую сумму из базы (paidAmount), иначе — расчетную
+        const displayNet = isPaid ? (requestData.paidAmount || netValue) : netValue;
+        
         const netCell = isPaid
-        ? `<span style="font-weight:700; color:var(--mut); white-space:nowrap;">— (выплачено)</span>`
+        ? `<span style="font-weight:700; color:var(--mut); text-decoration:line-through; white-space:nowrap;" title="Фактически выплачено">
+                ${Math.round(displayNet).toLocaleString()} ₽
+           </span>`
         : `<span style="font-weight:700; color:var(--teal); white-space:nowrap;">
-                ${Math.round(netValue).toLocaleString()} ₽
+                ${Math.round(displayNet).toLocaleString()} ₽
            </span>`;
 
         let statusBadge = '<span style="color:var(--mut); font-size:.8rem;">—</span>';
@@ -549,7 +554,7 @@ function renderSalary() {
             <td style="text-align:center;">${stats.ot > 0 ? stats.ot.toFixed(1) + 'ч' : '—'}</td>
             <td style="text-align:right;font-weight:700;font-size:1.05rem;white-space:nowrap; ${payStyle}">
                 ${isPaid 
-                    ? `<span style="text-decoration:line-through; opacity:0.5;">${stats.total.toLocaleString()}</span>` 
+                    ? `<span style="text-decoration:line-through; opacity:0.5;">${(requestData.total || stats.total).toLocaleString()}</span>` 
                     : `<span style="color:var(--amber);">${Math.round(stats.total).toLocaleString()}</span>`} ₽
             </td>
             <td style="text-align:center;">${advCell}</td>
@@ -2364,9 +2369,9 @@ window.showRequestDetails = function(requestId) {
             </div>
         </div>
 
-        <!-- ★ НОВОЕ: поле для ручной корректировки суммы -->
+        <!-- ★ Ручная корректировка: две стороны -->
         <div style="background:rgba(255,181,46,.08); padding:12px 14px; border-radius:10px; margin-bottom:16px; border:1px dashed var(--amber);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
                 <label style="font-size:.8rem; color:var(--amber); font-weight:600;">💰 Сумма к начислению (до вычета):</label>
                 <div style="display:flex; align-items:center; gap:6px;">
                     <input type="number" id="adminSalaryOverride" 
@@ -2376,9 +2381,18 @@ window.showRequestDetails = function(requestId) {
                     <span style="font-size:.85rem; color:var(--mut);">₽</span>
                 </div>
             </div>
-            <div style="font-size:.65rem; color:var(--mut);">
-                Автоматически рассчитано: <b style="color:var(--amber);">${Math.round(stats.total).toLocaleString()} ₽</b>. 
-                Можно изменить вручную (премия, корректировка, исправление ошибки).
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-top:10px; border-top:1px dashed rgba(255,181,46,.3);">
+                <label style="font-size:.8rem; color:var(--teal); font-weight:600;">💵 К выплате на руки (финальная):</label>
+                <div style="display:flex; align-items:center; gap:6px;">
+                    <input type="number" id="adminFinalPayInput" 
+                           value="${Math.round(netPay)}" 
+                           min="0" step="100"
+                           style="width:130px; padding:6px 10px; border-radius:6px; border:1px solid var(--teal); background:rgba(62,207,168,.08); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold;">
+                    <span style="font-size:.85rem; color:var(--mut);">₽</span>
+                </div>
+            </div>
+            <div style="font-size:.65rem; color:var(--mut); margin-top:8px;">
+                💡 Введи сумму в любое из полей — второе пересчитается автоматически. Удобно, когда нужно выдать «на руки» ровно X ₽.
             </div>
         </div>
 
@@ -2444,72 +2458,91 @@ window.showRequestDetails = function(requestId) {
         <button class="btn btn-ghost" id="closeRequestBtn">Закрыть</button>
     `;
     
-    // ★ Универсальная функция пересчёта всех сумм в модалке
-    function recalcAdminTotals() {
-        const overrideEl = document.getElementById('adminSalaryOverride');
+    // ★ Универсальная функция пересчёта — работает в обе стороны
+    function recalcAdminTotals(source) {
+        // source = 'gross' | 'final' | 'deduct'
+        const grossEl = document.getElementById('adminSalaryOverride');
+        const finalInputEl = document.getElementById('adminFinalPayInput');
         const afterTaxEl = document.getElementById('adminAfterTaxDisplay');
         const finalPayEl = document.getElementById('adminFinalPay');
         const deductEl = document.getElementById('adminDeductInput');
 
-        // 1. Базовая сумма (override или рассчитанная)
-        let baseTotal = stats.total;
-        if (overrideEl) {
-            const v = parseFloat(overrideEl.value);
-            if (!isNaN(v) && v >= 0) baseTotal = v;
+        const taxRate = hasDed
+            ? (settings.deductRate !== undefined ? settings.deductRate : DEDUCTION_RATE)
+            : 0;
+
+        let gross = parseFloat(grossEl?.value) || 0;
+        let finalPay = parseFloat(finalInputEl?.value) || 0;
+        let deduct = parseFloat(deductEl?.value) || 0;
+        deduct = Math.min(Math.max(deduct, 0), activeAdv);
+
+        if (source === 'final') {
+            // Админ ввёл финальную сумму → пересчитываем gross обратным ходом
+            const afterTax = finalPay + deduct;
+            gross = taxRate > 0 ? afterTax / (1 - taxRate) : afterTax;
+            if (grossEl) grossEl.value = Math.round(gross);
+        } else {
+            // Изменили gross или deduct → пересчитываем finalPay
+            const afterTax = taxRate > 0 ? gross * (1 - taxRate) : gross;
+            finalPay = Math.max(0, afterTax - deduct);
+            if (finalInputEl) finalInputEl.value = Math.round(finalPay);
         }
 
-        // 2. После вычета
-        const newAfterTax = hasDed ? baseTotal * (1 - DEDUCTION_RATE) : baseTotal;
+        // Обновляем отображение
+        const newAfterTax = taxRate > 0 ? gross * (1 - taxRate) : gross;
         if (afterTaxEl) afterTaxEl.textContent = Math.round(newAfterTax).toLocaleString() + ' ₽';
-
-        // 3. Удержание аванса
-        let deduct = activeAdv;
-        if (deductEl) {
-            deduct = parseFloat(deductEl.value) || 0;
-            if (deduct > activeAdv) deduct = activeAdv;
-            if (deduct < 0) deduct = 0;
-        }
-
-        // 4. К выплате
-        const finalPay = Math.max(0, newAfterTax - deduct);
         if (finalPayEl) finalPayEl.textContent = Math.round(finalPay).toLocaleString() + ' ₽';
     }
 
-    document.getElementById('adminSalaryOverride')?.addEventListener('input', recalcAdminTotals);
-    document.getElementById('adminDeductInput')?.addEventListener('input', recalcAdminTotals);
+    document.getElementById('adminSalaryOverride')?.addEventListener('input', () => recalcAdminTotals('gross'));
+    document.getElementById('adminFinalPayInput')?.addEventListener('input', () => recalcAdminTotals('final'));
+    document.getElementById('adminDeductInput')?.addEventListener('input', () => recalcAdminTotals('deduct'));
 
     modal.classList.add('active');
     
     document.getElementById('markPaidBtn').addEventListener('click', async () => {
-        // ★ Читаем ручную корректировку суммы (или берём рассчитанную)
-        const overrideEl = document.getElementById('adminSalaryOverride');
-        const overrideVal = overrideEl ? parseFloat(overrideEl.value) : NaN;
-        const finalTotal = (!isNaN(overrideVal) && overrideVal >= 0) ? overrideVal : stats.total;
-        const calculatedTotal = stats.total;
-        const wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
-
-        // Пересчитываем afterTax с учётом override
-        const finalAfterTax = hasDed ? finalTotal * (1 - DEDUCTION_RATE) : finalTotal;
+        // ★ Читаем ФИНАЛЬНУЮ сумму к выплате (новое поле)
+        const finalInputEl = document.getElementById('adminFinalPayInput');
+        const finalInputVal = finalInputEl ? parseFloat(finalInputEl.value) : NaN;
 
         // Удержание аванса
         let actualDeduct = activeAdv;
-        const inputEl = document.getElementById('adminDeductInput');
-        if (inputEl) actualDeduct = parseFloat(inputEl.value) || 0;
-        
-        const finalPayToConfirm = Math.max(0, finalAfterTax - actualDeduct);
+        const deductInputEl = document.getElementById('adminDeductInput');
+        if (deductInputEl) actualDeduct = parseFloat(deductInputEl.value) || 0;
+        actualDeduct = Math.min(Math.max(actualDeduct, 0), activeAdv);
+
+        const taxRate = hasDed
+            ? (settings.deductRate !== undefined ? settings.deductRate : DEDUCTION_RATE)
+            : 0;
+
+        // ★ Финальная сумма на руки: берём из поля, если оно заполнено
+        let finalPayToConfirm;
+        if (!isNaN(finalInputVal) && finalInputVal >= 0) {
+            finalPayToConfirm = Math.round(finalInputVal);
+        } else {
+            const grossFromInput = parseFloat(document.getElementById('adminSalaryOverride')?.value) || stats.total;
+            const tmpAfterTax = taxRate > 0 ? grossFromInput * (1 - taxRate) : grossFromInput;
+            finalPayToConfirm = Math.round(Math.max(0, tmpAfterTax - actualDeduct));
+        }
+
+        // ★ Обратный пересчёт gross (для сохранения в total)
+        const finalAfterTax = finalPayToConfirm + actualDeduct;
+        const finalTotal = taxRate > 0 ? finalAfterTax / (1 - taxRate) : finalAfterTax;
+        const calculatedTotal = stats.total;
+        const wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
+
         const remainingAdv = Math.max(0, activeAdv - actualDeduct);
 
-        // Обновлённый текст подтверждения с предупреждением о ручной правке
-        let confirmText = `✅ Подтвердить выплату ${Math.round(finalPayToConfirm).toLocaleString()} ₽?\n\n`;
+        let confirmText = `✅ Подтвердить выплату ${finalPayToConfirm.toLocaleString()} ₽?\n\n`;
         if (wasOverridden) {
             confirmText += `⚠️ Сумма изменена вручную:\n` +
-                           `   Автоматически было: ${Math.round(calculatedTotal).toLocaleString()} ₽\n` +
-                           `   Стало: ${Math.round(finalTotal).toLocaleString()} ₽\n\n`;
+                           `   Автоматически: ${Math.round(calculatedTotal).toLocaleString()} ₽\n` +
+                           `   Стало: ${Math.round(finalTotal).toLocaleString()} ₽ (до вычета)\n\n`;
         }
         confirmText += `Удержано аванса: ${actualDeduct.toLocaleString()} ₽\n` +
                        `Остаток аванса: ${remainingAdv.toLocaleString()} ₽\n\n` +
-                       (remainingAdv > 0 
-                           ? `⚠️ Остаток ${remainingAdv.toLocaleString()} ₽ автоматически перенесётся на будущие недели.` 
+                       (remainingAdv > 0
+                           ? `⚠️ Остаток ${remainingAdv.toLocaleString()} ₽ перенесётся на будущие недели.`
                            : `✅ Аванс будет полностью погашен.`);
 
         if (!confirm(confirmText)) return;
