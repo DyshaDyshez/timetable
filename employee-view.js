@@ -365,7 +365,7 @@ function update() {
         const on = currentData.workDays[i];
         b.classList.toggle('on', on);
         const dayIndex = currentData.workDays.slice(0, i).filter(Boolean).length;
-        const isExtra = on && dayIndex > 5;
+        const isExtra = on && dayIndex >= 5;
         b.classList.toggle('extra', isExtra);
         const rate = isExtra ? settings.rExtra : settings.rDay;
         b.querySelector('i').textContent = rate.toLocaleString() + ' ₽';

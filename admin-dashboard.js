@@ -26,7 +26,13 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
+<<<<<<< Updated upstream
 import { DEDUCTION_EMPLOYEES, DEDUCTION_RATE, hasDeduction } from './modules/deductions.js';
+=======
+
+import { initAudit, logAction } from './modules/audit.js';
+import { DEDUCTION_RATE, hasDeduction } from './modules/deductions.js';
+>>>>>>> Stashed changes
 
 // ============================================
 // ИНИЦИАЛИЗАЦИЯ
@@ -35,14 +41,31 @@ const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 const auth = getAuth(app);
 
+<<<<<<< Updated upstream
+=======
+let currentCompanySettings = {}; // ★ Настройки компании
+
+let allAdvanceRequests = {}; // ★ Запросы на аванс
+let allAdvances = {};
+>>>>>>> Stashed changes
 let currentUser = null;
-let allEmployees = [];
+let rawEmployees = [];           // ★ Все сотрудники из Firestore (без фильтра)
+let allEmployees = [];           // ★ Отфильтрованные по текущей компании
+let allCompanies = [];           // ★ Список компаний
+let currentCompanyId = null; // ★ Устанавливается после логина из adminUsers/{uid}
+let currentUserRole = null;  // ★ 'admin' | 'superadmin'
 let allWeeks = {};
 let allAttendance = {};
 let allSettings = {};
 let allRequests = {};
 let allSchedules = {};
 let currentSalaryWeek = 0;
+<<<<<<< Updated upstream
+=======
+// ★ Читаем сохранённое значение из localStorage (по умолчанию true, если ничего нет)
+let useAdvanceInAdminCalc = localStorage.getItem('admin_useAdvanceInCalc') !== 'false';
+
+>>>>>>> Stashed changes
 let currentAttWeek = 0;
 let currentScheduleWeek = 0;
 let isRendering = false;
@@ -53,14 +76,61 @@ let scheduleTableReady = false;
 // ============================================
 // АВТОРИЗАЦИЯ
 // ============================================
-onAuthStateChanged(auth, (user) => {
-    if (user) {
-        currentUser = user;
-        const emailEl = document.getElementById('userEmail');
-        if (emailEl) emailEl.textContent = '👤 ' + user.email;
-        startListening();
-    } else {
+onAuthStateChanged(auth, async (user) => {
+    if (!user) {
         window.location.href = 'index.html';
+        return;
+    }
+    currentUser = user;
+
+    try {
+        // Читаем профиль
+        const profileSnap = await getDoc(doc(db, 'adminUsers', user.uid));
+        
+        if (!profileSnap.exists()) {
+            document.body.innerHTML = `<h2 style="text-align:center; margin-top:50px; color:red;">⛔ Доступ запрещён. Обратитесь к создателю системы.</h2>`;
+            await signOut(auth);
+            return;
+        }
+
+        const profile = profileSnap.data();
+        currentCompanyId = profile.companyId;
+        currentUserRole = profile.role;
+
+        if (!currentCompanyId) {
+            throw new Error('В профиле админа не указан companyId');
+        }
+
+        // Меняем заголовок на название компании
+        // Загружаем настройки компании
+        const compSnap = await getDoc(doc(db, 'companies', currentCompanyId));
+        if (compSnap.exists() && compSnap.data().settings) {
+            currentCompanySettings = compSnap.data().settings;
+        }
+        if (compSnap.exists()) {
+            document.title = compSnap.data().name + ' · Дашборд';
+        }
+
+        const emailEl = document.getElementById('userEmail');
+        if (emailEl) emailEl.textContent = `👤 ${user.email}`;
+
+        // Добавляем кнопку "В панель создателя", если это Creator
+        if (currentUserRole === 'creator') {
+            const header = document.querySelector('.header-actions') || document.body;
+            const btn = document.createElement('a');
+            btn.href = 'creator-dashboard.html';
+            btn.textContent = '👑 Панель Создателя';
+            btn.style.cssText = 'margin-left: 15px; background: var(--amber); color: #000; padding: 6px 12px; border-radius: 6px; text-decoration: none; font-weight: bold; font-size: 0.8rem;';
+            if (document.getElementById('userEmail')) {
+                document.getElementById('userEmail').after(btn);
+            }
+        }
+
+        startListening();
+    } catch (e) {
+        console.error('❌ Ошибка:', e);
+        alert('Ошибка доступа: ' + e.message);
+        await signOut(auth);
     }
 });
 
@@ -89,33 +159,42 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 // ============================================
 function startListening() {
     onSnapshot(collection(db, 'salaryEmployees'), (snapshot) => {
-        allEmployees = [];
-        snapshot.forEach(doc => allEmployees.push({ id: doc.id, ...doc.data() }));
-        allEmployees.sort((a, b) => a.name?.localeCompare(b.name) || 0);
-        window.__allEmployees = allEmployees;
+        rawEmployees = [];
+        snapshot.forEach(doc => {
+            const data = doc.data();
+            // ★ Без fallback — если у сотрудника нет companyId, он не попадёт ни в одну компанию
+            rawEmployees.push({ id: doc.id, ...data, companyId: data.companyId || '__orphan__' });
+        });
+        rawEmployees.sort((a, b) => a.name?.localeCompare(b.name) || 0);
         scheduleRender();
     }, () => showNotification('❌ Ошибка загрузки сотрудников', true));
+
 
     onSnapshot(collection(db, 'salaryWeeks'), (snapshot) => {
         allWeeks = {};
         snapshot.forEach(doc => {
             const data = doc.data();
-            const key = data.employeeId + '_' + data.weekKey;
-            allWeeks[key] = { id: doc.id, ...data };
+            // ★ Фильтруем по ID сотрудников нашей компании
+            if (rawEmployees.some(e => e.id === data.employeeId && e.companyId === currentCompanyId)) {
+                const key = data.employeeId + '_' + data.weekKey;
+                allWeeks[key] = { id: doc.id, ...data };
+            }
         });
         window.__allWeeks = allWeeks;
         scheduleRender();
     }, () => showNotification('❌ Ошибка загрузки недель', true));
 
+    // То же самое делаем для attendance
     onSnapshot(collection(db, 'attendance'), (snapshot) => {
         allAttendance = {};
         snapshot.forEach(doc => {
             const data = doc.data();
-            const employeeId = data.employeeId || 'unknown';
-            const date = data.date || 'unknown';
-            const key = employeeId + '_' + date;
-            if (!allAttendance[key]) allAttendance[key] = [];
-            allAttendance[key].push({ id: doc.id, ...data });
+            // ★ Сохраняем ТОЛЬКО если сотрудник из нашей компании
+            if (rawEmployees.some(e => e.id === data.employeeId)) {
+                const key = data.employeeId + '_' + data.date;
+                if (!allAttendance[key]) allAttendance[key] = [];
+                allAttendance[key].push({ id: doc.id, ...data });
+            }
         });
         window.__allAttendance = allAttendance;
         scheduleRender();
@@ -164,8 +243,15 @@ function scheduleRender() {
 
 function renderAll() {
     if (isRendering || isSaving) return;
+    // ★ Не рендерим, пока не знаем компанию админа
+    if (!currentCompanyId) return;
+
     isRendering = true;
     try {
+        // ★ Единственная точка фильтрации — здесь
+        allEmployees = rawEmployees.filter(e => e.companyId === currentCompanyId);
+        window.__allEmployees = allEmployees;
+
         if (allEmployees.length === 0) {
             const attContainer = document.getElementById('attendanceContent');
             if (attContainer) attContainer.innerHTML = `<div class="loading">⏳ Загрузка...</div>`;
@@ -186,6 +272,7 @@ function renderAll() {
 // НАСТРОЙКИ
 // ============================================
 function getEmployeeSettings(employeeId) {
+<<<<<<< Updated upstream
     const s = allSettings[employeeId];
     if (s) {
         return {
@@ -205,7 +292,32 @@ function getEmployeeSettings(employeeId) {
         sundayBonusEnabled: false,
         sundayBonusAmount: 1000,
         deductionDisabled: false
+=======
+    const base = {
+        payType: 'daily', hourlyRate: 0, minHours: 1, rDay: 3000, rExtra: 3500, 
+        rOt1: 400, rOt2: 800, otLimit: 5, hpd: 8,
+        sundayBonusEnabled: false, sundayBonusAmount: 1000, 
+        deductionDisabled: false, deductRate: 0
+>>>>>>> Stashed changes
     };
+
+    const company = currentCompanySettings || {};
+    const s = allSettings[employeeId] || {};
+
+    return {
+        payType: s.payType || company.payType || base.payType,
+        hourlyRate: s.hourlyRate !== undefined ? s.hourlyRate : (company.hourlyRate !== undefined ? company.hourlyRate : base.hourlyRate),
+        minHours: s.minHours !== undefined ? s.minHours : (company.minHours !== undefined ? company.minHours : base.minHours),
+        rDay: s.rDay || company.rDay || base.rDay,
+        rExtra: s.rExtra || company.rExtra || base.rExtra,
+        rOt1: s.rOt1 || company.rOt1 || base.rOt1,
+        rOt2: s.rOt2 || company.rOt2 || base.rOt2,
+        otLimit: s.otLimit || company.otLimit || base.otLimit, 
+        hpd: s.hpd || company.hpd || base.hpd,
+        sundayBonusEnabled: s.sundayBonusEnabled !== undefined ? s.sundayBonusEnabled : (company.sundayBonusEnabled !== undefined ? company.sundayBonusEnabled : base.sundayBonusEnabled),
+        sundayBonusAmount: s.sundayBonusAmount || company.sundayBonusAmount || base.sundayBonusAmount,
+        deductionDisabled: s.deductionDisabled === true,
+        deductRate: s.deductRate !== undefined ? s.deductRate : (company.deductRate !== undefined ? company.deductRate : DEDUCTION_RATE)    };
 }
 
 // ============================================
@@ -370,8 +482,21 @@ function renderSalary() {
         if (!weekData.anyData && hasRequest) {
             const settings0 = getEmployeeSettings(emp.id);
             const ded0 = hasDeduction(emp.id, settings0);
+<<<<<<< Updated upstream
             const gross0 = requestData.finalPay || requestData.total || 0;
             const net0 = ded0 ? gross0 * (1 - DEDUCTION_RATE) : gross0;
+=======
+            const gross0 = requestData.total || 0; // Берем сумму ДО вычетов
+            
+            const taxRate = settings0.deductRate !== undefined ? settings0.deductRate : DEDUCTION_RATE;
+            const afterTax = ded0 ? gross0 * (1 - taxRate) : gross0;
+            
+            // Если чекбокс выключен, отдаем сумму без вычета аванса, иначе — как посчитано
+            const net0 = useAdvanceInAdminCalc 
+                ? (requestData.netPay !== undefined ? requestData.netPay : Math.max(0, afterTax - activeAdv))
+                : Math.max(0, afterTax);
+
+>>>>>>> Stashed changes
             rows.push({
                 emp, weekData, hasRequest: true, requestData,
                 noData: false,
@@ -395,7 +520,14 @@ function renderSalary() {
         const settings = getEmployeeSettings(emp.id);
         const stats = calculateWeekPay(weekData, settings);
         const hasDed = hasDeduction(emp.id, settings);
+<<<<<<< Updated upstream
         const netValue = hasDed ? stats.total * (1 - DEDUCTION_RATE) : stats.total;
+=======
+        
+        const taxRate = settings.deductRate !== undefined ? settings.deductRate : DEDUCTION_RATE;
+        const afterTax = hasDed ? stats.total * (1 - taxRate) : stats.total;
+        const netValue = Math.max(0, afterTax - (useAdvanceInAdminCalc ? activeAdv : 0)); // ★ Учитываем чекбокс
+>>>>>>> Stashed changes
 
         totalPay += stats.total;
         totalNet += netValue;
@@ -1018,8 +1150,13 @@ window.showEmployeeSettings = function(employeeId) {
     const emp = allEmployees.find(e => e.id === employeeId);
     if (!emp) return;
     const settings = getEmployeeSettings(employeeId);
+<<<<<<< Updated upstream
     const isDeductionListed = DEDUCTION_EMPLOYEES.includes(employeeId);
     const deductionActive = hasDeduction(employeeId, settings);
+=======
+    const isDeductionListed = true; // Теперь блок вычета показывается для всех
+
+>>>>>>> Stashed changes
 
     const modal = document.getElementById('modalOverlay');
     const body = document.getElementById('modalBody');
@@ -1145,7 +1282,14 @@ window.viewWeekDetails = function(employeeId, weekKey) {
     const settings = getEmployeeSettings(employeeId);
     const stats = calculateWeekPay(weekData, settings);
     const hasDed = hasDeduction(employeeId, settings);
+<<<<<<< Updated upstream
     const netValue = hasDed ? stats.total * (1 - DEDUCTION_RATE) : stats.total;
+=======
+    const activeAdv = allAdvances[employeeId]?.total || 0;
+    const taxRate = settings.deductRate !== undefined ? settings.deductRate : DEDUCTION_RATE;
+    const afterTax = hasDed ? stats.total * (1 - taxRate) : stats.total;
+    const netValue = Math.max(0, afterTax - activeAdv); // ★ ДОБАВИЛИ ЭТУ СТРОКУ
+>>>>>>> Stashed changes
 
     const modal = document.getElementById('modalOverlay');
     const body = document.getElementById('modalBody');
@@ -1591,7 +1735,18 @@ function renderRequestsBanner() {
     const btn = document.getElementById('requestsBannerBtn');
     if (!banner) return;
 
+<<<<<<< Updated upstream
     const requests = Object.values(allRequests).filter(r => r.status === 'pending');
+=======
+    // ★ Показываем только запросы текущей компании
+    const currentEmpIds = new Set(allEmployees.map(e => e.id));
+    const reqsZp = Object.values(allRequests).filter(r => 
+        r.status === 'pending' && currentEmpIds.has(r.employeeId)
+    );
+    const reqsAdv = Object.values(allAdvanceRequests).filter(r => 
+        currentEmpIds.has(r.employeeId)
+    );
+>>>>>>> Stashed changes
 
     if (requests.length === 0) {
         banner.classList.remove('active');
@@ -1717,7 +1872,14 @@ async function sendBitrixReport() {
             const settings = getEmployeeSettings(emp.id);
             const stats = calculateWeekPay(weekData, settings);
             const hasDed = hasDeduction(emp.id, settings);
+<<<<<<< Updated upstream
             const netValue = hasDed ? stats.total * (1 - DEDUCTION_RATE) : stats.total;
+=======
+            const activeAdv = Number(allAdvances[emp.id]?.total) || 0;
+            const taxRate = settings.deductRate !== undefined ? settings.deductRate : DEDUCTION_RATE;
+            const afterTax = hasDed ? stats.total * (1 - taxRate) : stats.total;
+            const netValue = Math.max(0, afterTax - activeAdv);          // ★ минус аванс
+>>>>>>> Stashed changes
 
             reportData.push({
                 name: emp.name || 'Без имени',
@@ -1783,9 +1945,91 @@ async function sendBitrixReport() {
 
 document.getElementById('sendBitrixBtn')?.addEventListener('click', sendBitrixReport);
 
+<<<<<<< Updated upstream
 // ============================================
 // ★ ДЕТАЛИ ЗАПРОСА НА ЗП
 // ============================================
+=======
+
+function showAllRequestsList(reqsZp, reqsAdv) {
+    const modal = document.getElementById('modalOverlay');
+    document.getElementById('modalTitle').textContent = 'Активные запросы';
+    let html = '';
+    reqsZp.forEach(r => {
+        html += `<div style="padding:10px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center;">
+            <div><b>${r.employeeName}</b> <span style="color:var(--mut); font-size:.8rem;">(ЗП)</span></div>
+            <button class="btn-sm teal" onclick="document.getElementById('modalOverlay').classList.remove('active'); window.showRequestDetails('${r.id}')">Открыть</button>
+        </div>`;
+    });
+    reqsAdv.forEach(r => {
+        html += `<div style="padding:10px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center;">
+            <div><b>${r.employeeName}</b> <span style="color:var(--mut); font-size:.8rem;">(Аванс)</span></div>
+            <button class="btn-sm teal" onclick="document.getElementById('modalOverlay').classList.remove('active'); window.showAdvanceDetails('${r.id}')">Открыть</button>
+        </div>`;
+    });
+    document.getElementById('modalBody').innerHTML = html;
+    document.getElementById('modalActions').innerHTML = `<button class="btn btn-ghost" onclick="document.getElementById('modalOverlay').classList.remove('active')">Закрыть</button>`;
+    modal.classList.add('active');
+}
+
+window.showAdvanceDetails = function(requestId) {
+    const request = Object.values(allAdvanceRequests).find(r => r.id === requestId);
+    if (!request) return;
+    
+    const modal = document.getElementById('modalOverlay');
+    document.getElementById('modalTitle').textContent = `🏦 Запрос на Аванс`;
+    document.getElementById('modalSub').textContent = `${request.employeeName} · ${new Date(request.createdAt).toLocaleDateString()}`;
+    
+    document.getElementById('modalBody').innerHTML = `
+        <div style="background:rgba(255,255,255,.05); padding:20px; border-radius:10px; text-align:center; margin-bottom:16px;">
+            <div style="color:var(--mut); font-size:.8rem; margin-bottom:8px;">Сумма запроса</div>
+            <div style="font-size:2.5rem; font-weight:bold; color:var(--amber);">${request.amount.toLocaleString()} ₽</div>
+        </div>
+        ${request.comment ? `
+            <div style="background:rgba(255,255,255,.02); padding:12px; border-radius:8px; font-size:.85rem; color:var(--mut);">
+                💬 <i>${request.comment}</i>
+            </div>
+        ` : ''}
+    `;
+    
+    document.getElementById('modalActions').innerHTML = `
+        <button class="btn btn-amber" id="approveAdvBtn" style="background:var(--teal); color:#0c1520; font-weight:bold;">✅ Выдать аванс</button>
+        <button class="btn btn-ghost" id="closeAdvBtn">Закрыть</button>
+    `;
+    modal.classList.add('active');
+    
+    document.getElementById('approveAdvBtn').onclick = async () => {
+        // if (!confirm(`✅ Подтвердить выдачу аванса ${request.amount.toLocaleString()} ₽?`)) return;
+        try {
+            await addDoc(collection(db, 'salaryAdvances'), {
+                employeeId: request.employeeId,
+                employeeName: request.employeeName,
+                amount: request.amount,             // Изначальная сумма
+                remainingAmount: request.amount,    // ★ Остаток долга
+                type: 'advance',
+                status: 'active',
+                createdAt: new Date().toISOString(),
+                comment: request.comment || 'Аванс из системы'
+            });
+            
+            await updateDoc(doc(db, 'salaryAdvanceRequests', requestId), {
+                status: 'paid', paidAt: new Date().toISOString()
+            });
+            await logAction('advance_approved', { 
+                employeeName: request.employeeName, 
+                amount: request.amount 
+            });
+
+            modal.classList.remove('active');
+            showNotification(`✅ Аванс выдан!`);
+            renderSalary();
+            renderRequestsBanner();
+        } catch (e) { showNotification('❌ Ошибка: ' + e.message, true); }
+    };
+    document.getElementById('closeAdvBtn').onclick = () => modal.classList.remove('active');
+};
+
+>>>>>>> Stashed changes
 window.showRequestDetails = function(requestId) {
     const request = Object.values(allRequests).find(r => r.id === requestId);
     if (!request) {
@@ -1794,6 +2038,10 @@ window.showRequestDetails = function(requestId) {
     }
     
     const emp = allEmployees.find(e => e.id === request.employeeId);
+    if (!emp) {
+        showNotification('❌ Сотрудник не найден (возможно, другая компания)', true);
+        return;
+    }
     const dates = getWeekDatesUTC(currentSalaryWeek);
     const weekData = getWeekDataForEmployee(request.employeeId, request.weekKey, dates);
     const settings = getEmployeeSettings(request.employeeId);
@@ -1811,7 +2059,13 @@ window.showRequestDetails = function(requestId) {
     
     const grossAfterAdv = Math.max(0, stats.total - (request.advances || 0));
     const hasDed = hasDeduction(request.employeeId, settings);
+<<<<<<< Updated upstream
     const netPay = hasDed ? grossAfterAdv * (1 - DEDUCTION_RATE) : grossAfterAdv;
+=======
+    const taxRate = settings.deductRate !== undefined ? settings.deductRate : DEDUCTION_RATE;
+    const afterTax = hasDed ? stats.total * (1 - taxRate) : stats.total;
+    const netPay = Math.max(0, afterTax - activeAdv);
+>>>>>>> Stashed changes
     
     body.innerHTML = `
         <div style="background:rgba(62,207,168,.1); padding:14px; border-radius:10px; margin-bottom:16px; border:1px solid var(--teal);">
@@ -1897,7 +2151,45 @@ window.showRequestDetails = function(requestId) {
     modal.classList.add('active');
     
     document.getElementById('markPaidBtn').addEventListener('click', async () => {
+<<<<<<< Updated upstream
         if (!confirm(`✅ Подтвердить выплату ${Math.round(netPay).toLocaleString()} ₽ сотруднику ${request.employeeName}?`)) return;
+=======
+        // ★ Читаем ручную корректировку суммы (или берём рассчитанную)
+        const overrideEl = document.getElementById('adminSalaryOverride');
+        const overrideVal = overrideEl ? parseFloat(overrideEl.value) : NaN;
+        const finalTotal = (!isNaN(overrideVal) && overrideVal >= 0) ? overrideVal : stats.total;
+        const calculatedTotal = stats.total;
+        const wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
+
+        // Пересчитываем afterTax с учётом override
+        const finalAfterTax = hasDed ? finalTotal * (1 - DEDUCTION_RATE) : finalTotal;
+
+        // Получаем сумму, которую админ решил удержать
+        let actualDeduct = activeAdv;
+        const inputEl = document.getElementById('adminDeductInput');
+        if (inputEl) actualDeduct = parseFloat(inputEl.value) || 0;
+        
+        // ★ Ограничиваем удержание: не больше остатка аванса и не меньше нуля
+        actualDeduct = Math.min(Math.max(actualDeduct, 0), activeAdv);
+        
+        const finalPayToConfirm = Math.max(0, afterTax - actualDeduct);
+        const remainingAdv = Math.max(0, activeAdv - actualDeduct);
+
+        // Обновлённый текст подтверждения с предупреждением о ручной правке
+        let confirmText = `✅ Подтвердить выплату ${Math.round(finalPayToConfirm).toLocaleString()} ₽?\n\n`;
+        if (wasOverridden) {
+            confirmText += `⚠️ Сумма изменена вручную:\n` +
+                           `   Автоматически было: ${Math.round(calculatedTotal).toLocaleString()} ₽\n` +
+                           `   Стало: ${Math.round(finalTotal).toLocaleString()} ₽\n\n`;
+        }
+        confirmText += `Удержано аванса: ${actualDeduct.toLocaleString()} ₽\n` +
+                       `Остаток аванса: ${remainingAdv.toLocaleString()} ₽\n\n` +
+                       (remainingAdv > 0 
+                           ? `⚠️ Остаток ${remainingAdv.toLocaleString()} ₽ автоматически перенесётся на будущие недели.` 
+                           : `✅ Аванс будет полностью погашен.`);
+
+        if (!confirm(confirmText)) return;
+>>>>>>> Stashed changes
         
         try {
             await updateDoc(doc(db, 'salaryRequests', requestId), {

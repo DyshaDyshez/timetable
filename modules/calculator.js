@@ -21,6 +21,70 @@ export function calculateWeekPay(weekData, settings = {}) {
     // ★ НАДБАВКА ЗА ВОСКРЕСЕНЬЕ
     const sundayBonusEnabled = settings.sundayBonusEnabled === true;
     const sundayBonusAmount = settings.sundayBonusAmount || 1000;
+<<<<<<< Updated upstream
+=======
+
+    // ═══════════════════════════════════════════════════════════
+    // ★ ПОЧАСОВАЯ ОПЛАТА (если выбран этот тип — считаем только часы)
+    // ═══════════════════════════════════════════════════════════
+    if (settings.payType === 'hourly') {
+        let daysCount = 0;
+        let totalHours = 0;   // фактические часы
+        let billedHours = 0;  // часы к оплате (с учетом минимального 1 часа)
+        
+        for (let i = 0; i < workDays.length; i++) {
+            if (workDays[i] && hours[i] > 0) {
+                daysCount++;
+                const actualH = Number(hours[i]);
+                totalHours += actualH;
+                
+                // ★ ПРАВИЛО: любая часть первого часа округляется до 1 полного часа
+                const dayBilledHours = actualH < 1 ? 1 : actualH;
+                billedHours += dayBilledHours;
+            }
+        }
+
+        const hourlyRate = Number(settings.hourlyRate) || 0;
+        const minHours = Number(settings.minHours) || 1; // Берем из настроек, по умолчанию 1
+
+        // Если отработал меньше minHours, но больше 0 — считаем как minHours
+        if (totalHours > 0 && totalHours < minHours) {
+            billedHours = minHours;
+        } else if (totalHours >= minHours) {
+            billedHours = totalHours;
+        }
+
+        const payBase = billedHours * hourlyRate;
+        
+        let sundayBonus = 0;
+        let sundayBonusCount = 0;
+        if (sundayBonusEnabled && workDays[6] && hours[6] > 0) {
+            sundayBonus = sundayBonusAmount;
+            sundayBonusCount = 1;
+        }
+
+        const total = payBase + sundayBonus;
+        const norm = daysCount * hpd;
+
+        return {
+            days: daysCount,
+            totalHours,
+            billedHours, // ★ Возвращаем часы к оплате
+            norm,
+            ot: 0, ot1: 0, ot2: 0,
+            payBase,
+            payExtra: 0,
+            payOt1: 0,
+            payOt2: 0,
+            total,
+            sundayBonus,
+            sundayBonusCount,
+            workDays,
+            hours
+        };
+    }
+    // ═══════════════════════════════════════════════════════════
+>>>>>>> Stashed changes
     
     // Собираем рабочие дни (только где часы > 0)
     const workingDays = [];

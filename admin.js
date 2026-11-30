@@ -25,38 +25,46 @@ initAudit(app); // инициализируем аудит
 
 let currentUser = null;
 
+let currentCompanyId = null;
+
 // ============================================
 // АВТОРИЗАЦИЯ
 // ============================================
-onAuthStateChanged(auth, (user) => {
+
+onAuthStateChanged(auth, async (user) => {
     if (user) {
         currentUser = user;
-        const authScreen = document.getElementById('authScreen');
-        const adminContent = document.getElementById('adminContent');
-        const userEmail = document.getElementById('userEmail');
         
-        if (authScreen) {
-            authScreen.classList.remove('active');
-            authScreen.style.display = 'none';
+        try {
+            // ★ Узнаем, к какой компании относится админ
+            const profileSnap = await getDoc(doc(db, 'adminUsers', user.uid));
+            if (profileSnap.exists()) {
+                currentCompanyId = profileSnap.data().companyId;
+            } else {
+                alert('⛔ У вас нет профиля. Обратитесь к Создателю.');
+                await signOut(auth);
+                return;
+            }
+
+            const authScreen = document.getElementById('authScreen');
+            const adminContent = document.getElementById('adminContent');
+            const userEmail = document.getElementById('userEmail');
+            
+            if (authScreen) { authScreen.classList.remove('active'); authScreen.style.display = 'none'; }
+            if (adminContent) { adminContent.style.display = 'block'; }
+            if (userEmail) { userEmail.textContent = '👤 ' + user.email; }
+            
+            loadEmployees();
+        } catch (e) {
+            console.error(e);
+            alert('Ошибка: ' + e.message);
         }
-        if (adminContent) {
-            adminContent.style.display = 'block';
-        }
-        if (userEmail) {
-            userEmail.textContent = '👤 ' + user.email;
-        }
-        loadEmployees();
     } else {
         const authScreen = document.getElementById('authScreen');
         const adminContent = document.getElementById('adminContent');
         
-        if (authScreen) {
-            authScreen.classList.add('active');
-            authScreen.style.display = 'block';
-        }
-        if (adminContent) {
-            adminContent.style.display = 'none';
-        }
+        if (authScreen) { authScreen.classList.add('active'); authScreen.style.display = 'block'; }
+        if (adminContent) { adminContent.style.display = 'none'; }
     }
 });
 
@@ -94,7 +102,14 @@ if (logoutBtn) {
 // ЗАГРУЗКА СОТРУДНИКОВ
 // ============================================
 function loadEmployees() {
-    const employeesRef = collection(db, 'salaryEmployees');
+    if (!currentCompanyId) return; // Ждем загрузки компании
+
+    // ★ Запрашиваем ТОЛЬКО свою компанию
+    const employeesRef = query(
+        collection(db, 'salaryEmployees'),
+        where('companyId', '==', currentCompanyId)
+    );
+    
     onSnapshot(employeesRef, (snapshot) => {
         const container = document.getElementById('employeeList');
         if (!container) return;
@@ -228,7 +243,7 @@ if (generateAllPinsBtn) {
         btn.textContent = '⏳ ...';
 
         try {
-            const snapshot = await getDocs(collection(db, 'salaryEmployees'));
+            const snapshot = await getDocs(query(collection(db, 'salaryEmployees'), where('companyId', '==', currentCompanyId)));
             const missingPin = [];
             snapshot.forEach(doc => {
                 const data = doc.data();
@@ -300,6 +315,7 @@ if (addBtn) {
                 name: name,
                 phone: phone,
                 pin: newPin,
+                companyId: currentCompanyId,
                 createdAt: new Date().toISOString(),
                 adminId: auth.currentUser.uid,
                 adminEmail: auth.currentUser.email
