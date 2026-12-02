@@ -35,7 +35,7 @@ if (!EMPLOYEE_ID) {
 // СОСТОЯНИЕ
 // ============================================
 
-let useAdvanceInCalc = true;
+let useAdvanceInCalc = false;
 
 let currentWeekOffset = 0;
 let currentData = null;
