@@ -160,7 +160,7 @@ details[open] .arr{transform:rotate(225deg)}
 .t-label{font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:var(--inkp2)}
 .t-val{font-size:clamp(2.2rem,4vw,3rem);font-weight:700;line-height:1;display:flex;align-items:baseline;gap:8px}
 .t-val .cur{color:var(--o2);font-size:.6em}
-.stamp{position:absolute;right:-4px;top:-26px;font-family:var(--display);letter-spacing:.14em;text-transform:uppercase;
+.stamp{position:absolute;right:80px;top:-26px;font-family:var(--display);letter-spacing:.14em;text-transform:uppercase;
   color:#c0392b;border:3px double #c0392b;border-radius:7px;padding:5px 14px;font-size:.95rem;
   transform:rotate(-9deg);opacity:.85;mix-blend-mode:multiply;pointer-events:none}
 .stamp.pop{animation:stampIn .5s cubic-bezier(.2,1.5,.4,1)}
@@ -419,7 +419,7 @@ footer{margin-top:64px;text-align:center;color:var(--mut);font-family:var(--mono
       font-size:.7rem;
       padding:3px 10px;
       top:-16px;
-      right:4px;
+      right:52px;
       transform:rotate(-6deg);
   }
   .stamp.pop{
@@ -792,7 +792,7 @@ footer{margin-top:64px;text-align:center;color:var(--mut);font-family:var(--mono
       font-size:.6rem;
       padding:2px 8px;
       top:-14px;
-      right:2px;
+      right:80px;
       border-radius:5px;
       border-width:2px;
   }

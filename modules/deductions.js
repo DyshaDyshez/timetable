@@ -1,6 +1,7 @@
 // modules/deductions.js
-// Единый список сотрудников с вычетом 20% + утилиты.
+// Единый список сотрудников с вычетом по умолчанию + утилиты.
 // Флаг "убрать вычет" хранится в salarySettings/<id>.deductionDisabled === true
+// Процент вычета хранится в salarySettings/<id>.deductRate (в процентах, например 20).
 
 export const DEDUCTION_EMPLOYEES = [
     'UD6ZrvVxPkm4CmKGWDiX', '69bXsB9wPyUjffVUuLFN', 'Ko5LMP5SQKGfFoB4yIx7',
@@ -12,17 +13,32 @@ export const DEDUCTION_EMPLOYEES = [
     // 'Es8V40MRBaxZpFCSmK0j',
 ];
 
+/** Ставка по умолчанию (доля: 0.2 = 20%) */
 export const DEDUCTION_RATE = 0.2;
 
-/** Применяется ли вычет к сотруднику (с учётом флага отключения) */
+/**
+ * Процент вычета в долях (0.2 = 20%).
+ * Приоритет: сохранённый deductRate → ставка по умолчанию для сотрудников из списка.
+ */
+export function getDeductionRate(employeeId, settings = null) {
+    if (settings && settings.deductionDisabled === true) return 0;
+
+    if (settings && settings.deductRate !== undefined && settings.deductRate !== null && settings.deductRate !== '') {
+        const percent = Number(settings.deductRate);
+        if (Number.isFinite(percent)) {
+            return Math.min(Math.max(percent, 0), 100) / 100;
+        }
+    }
+
+    return DEDUCTION_EMPLOYEES.includes(employeeId) ? DEDUCTION_RATE : 0;
+}
+
+/** Применяется ли вычет к сотруднику */
 export function hasDeduction(employeeId, settings = null) {
-    if (!DEDUCTION_EMPLOYEES.includes(employeeId)) return false;
-    if (settings && settings.deductionDisabled === true) return false;
-    return true;
+    return getDeductionRate(employeeId, settings) > 0;
 }
 
 /** Сумма к выплате (net) с учётом вычета */
 export function applyDeduction(gross, employeeId, settings = null) {
-    if (!hasDeduction(employeeId, settings)) return gross;
-    return gross * (1 - DEDUCTION_RATE);
+    return gross * (1 - getDeductionRate(employeeId, settings));
 }

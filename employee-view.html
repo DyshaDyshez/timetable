@@ -1275,12 +1275,6 @@
                         <span class="dots"></span>
                         <span class="val" id="vOt2">0 ₽</span>
                     </div>
-                    <div class="row gone" id="rowSundayBonus">
-                        <span class="lbl">🌟 Надбавка за воскресенье</span>
-                        <span class="qty" id="qSundayBonus"></span>
-                        <span class="dots"></span>
-                        <span class="val" id="vSundayBonus">0 ₽</span>
-                    </div>
 
                     <div class="bar-wrap">
                         <div class="bar"><i id="bNorm"></i><i id="bOt1"></i><i id="bOt2"></i></div>
@@ -1293,14 +1287,25 @@
 
                     <div class="sep"></div>
 
+                    <!-- ★ Вычеты, надбавки, премии и ретушь от администратора -->
+                    <div id="payrollExtraRows"></div>
+
                     <div class="total-row">
-                        <div class="t-label">К выплате<br>за неделю</div>
+                        <div class="t-label">Финальная<br>сумма</div>
                         <div class="t-val"><span id="totalOut">0</span><span class="cur">₽</span></div>
                         <div class="stamp" id="stamp">К выплате</div>
                     </div>
 
-                    <div class="formula" id="formula">—</div>
                     <div class="r-meta" id="metaLine"></div>
+
+                    <!-- ★ Финальная сумма, фактически выплаченная через админ-панель -->
+                    <div id="adminPaidBlock" style="display:none; margin-top:12px; padding:12px 14px; border-radius:10px; background:rgba(62,207,168,.14); border:1px solid var(--teal);">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                            <span style="font-size:.8rem; color:var(--mut);">✅ Выплачено через админ-панель</span>
+                            <b id="adminPaidAmount" style="font-size:1.25rem; color:var(--teal); font-family:var(--mono);">0 ₽</b>
+                        </div>
+                        <div id="adminPaidDate" style="font-size:.65rem; color:var(--mut); text-align:right; margin-top:3px;"></div>
+                    </div>
                 </section>
                 <div class="tear" aria-hidden="true"></div>
 
@@ -1409,6 +1414,9 @@
                     <span class="extra-label">🌟 Надбавка за воскресенье</span>
                     <span class="extra-value" id="salaryModalBonus">+0 ₽</span>
                 </div>
+
+                <!-- ★ Надбавки, ретушь, ручные вычеты и процент от администратора -->
+                <div id="salaryModalAdjustments"></div>
 
                 <!-- Авансы (если есть) -->
                 <div class="salary-extra-row advance" id="salaryModalAdvanceRow" style="display: none; flex-direction: column; align-items: stretch; gap: 8px;">

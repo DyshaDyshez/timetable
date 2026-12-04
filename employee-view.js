@@ -14,7 +14,8 @@
 
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
-import { hasDeduction, applyDeduction, DEDUCTION_RATE } from './modules/deductions.js';
+import { getDeductionRate } from './modules/deductions.js';
+import { getAdjustmentTotals, normalizeAdjustments } from './modules/adjustments.js';
 
 const { db, doc, getDoc, setDoc, collection, query, where, getDocs, addDoc } = window;
 
@@ -39,6 +40,9 @@ let useAdvanceInCalc = false;
 
 let currentWeekOffset = 0;
 let currentData = null;
+let currentAdjustments = normalizeAdjustments({});
+let currentPaidRequest = null;
+let currentPayrollResult = null;
 let employeeName = 'Сотрудник';
 let allAttendance = {};
 let settings = { 
@@ -98,6 +102,66 @@ function formatDateFull(d) {
 function formatHours(h) {
     return Number(h).toFixed(2).replace('.', ',');
 }
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+/** Строки расшифровки: надбавки (зелёным) → вычеты (красным) → вычет % */
+function buildPayrollExtraRowsHtml(payroll) {
+    const adj = payroll.adjustments;
+    const rows = [];
+    const green = 'var(--teal)';
+    const red = 'var(--red)';
+
+    const addRow = (label, qty, value, color) => {
+        rows.push(`
+            <div class="row">
+                <span class="lbl">${label}</span>
+                <span class="qty">${qty}</span>
+                <span class="dots"></span>
+                <span class="val" style="color:${color};">${value}</span>
+            </div>
+        `);
+    };
+
+    // ── Надбавки (зелёным) ──
+    if (payroll.sundayBonus > 0) {
+        addRow('🌟 Надбавка за воскресенье', 'надбавка',
+            '+' + Math.round(payroll.sundayBonus).toLocaleString() + ' ₽', green);
+    }
+    adj.bonuses.filter(line => line.amount > 0).forEach(line => {
+        addRow(`🌟 ${escapeHtml(line.label || 'Надбавка')}`, 'надбавка',
+            '+' + Math.round(line.amount).toLocaleString() + ' ₽', green);
+    });
+    if (adj.retouchAmount > 0) {
+        addRow('🖌 Ретушь',
+            `${adj.retouch.count} макет(ов) × ${adj.retouch.rate.toLocaleString()} ₽`,
+            '+' + Math.round(adj.retouchAmount).toLocaleString() + ' ₽', green);
+    }
+
+    // ── Вычеты (красным) ──
+    adj.deductions.filter(line => line.amount > 0).forEach(line => {
+        addRow(`➖ ${escapeHtml(line.label || 'Вычет')}`, 'удержано',
+            '−' + Math.round(line.amount).toLocaleString() + ' ₽', red);
+    });
+    if (payroll.advance > 0) {
+        addRow('💳 Аванс', 'удержано',
+            '−' + Math.round(payroll.advance).toLocaleString() + ' ₽', red);
+    }
+
+    // ── Вычет % (красным) ──
+    if (payroll.percentDeduction > 0) {
+        addRow('💰 Вычет', `${payroll.dedRatePercent}%`,
+            '−' + Math.round(payroll.percentDeduction).toLocaleString() + ' ₽', red);
+    }
+
+    return rows.join('');
+}
 
 function isPastDate(dateStr) {
     const today = new Date();
@@ -146,6 +210,9 @@ async function loadSettings() {
                 hpd: data.hpd || 8,
                 sundayBonusEnabled: data.sundayBonusEnabled === true,
                 sundayBonusAmount: data.sundayBonusAmount || 1000,
+                deductRate: data.deductRate !== undefined && data.deductRate !== null && data.deductRate !== ''
+                    ? Number(data.deductRate)
+                    : undefined,
                 deductionDisabled: data.deductionDisabled === true
             };
         }
@@ -180,6 +247,37 @@ async function loadWeekFromDB(weekKey) {
         if (!d.exists()) return null;
         return { id: d.id, ...d.data() };
     } catch (e) { return null; }
+}
+
+async function loadWeekAdjustments(weekKey) {
+    try {
+        const d = await getDoc(doc(db, 'salaryAdjustments', `${EMPLOYEE_ID}_${weekKey}`));
+        currentAdjustments = d.exists()
+            ? normalizeAdjustments(d.data())
+            : normalizeAdjustments({});
+    } catch (e) {
+        console.warn('Не удалось загрузить вычеты/надбавки:', e);
+        currentAdjustments = normalizeAdjustments({});
+    }
+}
+
+async function loadPaidRequest(weekKey) {
+    try {
+        const q = query(
+            collection(db, 'salaryRequests'),
+            where('employeeId', '==', EMPLOYEE_ID),
+            where('weekKey', '==', weekKey),
+            where('status', '==', 'paid')
+        );
+        const snap = await getDocs(q);
+        const paidRequests = [];
+        snap.forEach(d => paidRequests.push({ id: d.id, ...d.data() }));
+        paidRequests.sort((a, b) => String(b.paidAt || '').localeCompare(String(a.paidAt || '')));
+        currentPaidRequest = paidRequests[0] || null;
+    } catch (e) {
+        console.warn('Не удалось загрузить информацию о выплате:', e);
+        currentPaidRequest = null;
+    }
 }
 
 // ============================================
@@ -445,17 +543,6 @@ async function update() {
         document.getElementById('vOt2').textContent = payOt2.toLocaleString() + ' ₽';
     }
 
-    const rowSundayBonus = document.getElementById('rowSundayBonus');
-    if (rowSundayBonus) {
-        if (stats.sundayBonus > 0) {
-            rowSundayBonus.classList.remove('gone');
-            document.getElementById('qSundayBonus').textContent = 'работа в воскресенье';
-            document.getElementById('vSundayBonus').textContent = '+' + stats.sundayBonus.toLocaleString() + ' ₽';
-        } else {
-            rowSundayBonus.classList.add('gone');
-        }
-    }
-
     const scale = Math.max(totalHours, norm, 1);
     document.getElementById('bNorm').style.width = (Math.min(totalHours, norm) / scale * 100) + '%';
     document.getElementById('bOt1').style.width = (ot1 / scale * 100) + '%';
@@ -464,95 +551,92 @@ async function update() {
     document.getElementById('lOt1').textContent = formatHours(ot1) + ' ч';
     document.getElementById('lOt2').textContent = formatHours(ot2) + ' ч';
 
-    document.getElementById('totalOut').textContent = total.toLocaleString();
+    // ★ Дополнительные вычеты / надбавки / ретушь от администратора
+    const adjustmentTotals = getAdjustmentTotals(currentAdjustments);
+    const grossTotal = total + adjustmentTotals.additionsTotal;
+    const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
+    const dedRatePercent = Math.round(dedRate * 10000) / 100;
+    const percentDeduction = dedRate > 0 ? grossTotal * dedRate : 0;
+    const netBeforeAdvance = Math.max(0, grossTotal - percentDeduction - adjustmentTotals.deductionsTotal);
+
+    // ★ Загружаем активный аванс ДО отрисовки строк и финальной суммы
+    const advanceBlock = document.getElementById('advanceBlock');
+    let activeAdvance = 0;
+    try {
+        const advQ = query(
+            collection(db, 'salaryAdvances'),
+            where('employeeId', '==', EMPLOYEE_ID),
+            where('status', '==', 'active')
+        );
+        const advSnap = await getDocs(advQ);
+        advSnap.forEach(d => {
+            const data = d.data();
+            const rem = data.remainingAmount !== undefined ? data.remainingAmount : data.amount;
+            activeAdvance += Number(rem) || 0;
+        });
+    } catch (e) {}
+
+    if (activeAdvance > 0) {
+        if (advanceBlock) {
+            advanceBlock.style.display = 'block';
+            document.getElementById('advanceAmountLabel').textContent = activeAdvance.toLocaleString() + ' ₽';
+        }
+    } else {
+        if (advanceBlock) advanceBlock.style.display = 'none';
+        useAdvanceInCalc = false;
+    }
+
+    const appliedAdvance = useAdvanceInCalc ? activeAdvance : 0;
+    const netTotal = Math.max(0, netBeforeAdvance - appliedAdvance);
+
+    currentPayrollResult = {
+        grossTotal,
+        adjustmentTotals,
+        dedRate,
+        dedRatePercent,
+        percentDeduction,
+        netBeforeAdvance,
+        activeAdvance,
+        netValue: netTotal
+    };
+
+    // ★ Порядок: основные дни → 6–7 день → переработка → надбавки → вычеты → вычет %
+    const extraRowsEl = document.getElementById('payrollExtraRows');
+    if (extraRowsEl) {
+        extraRowsEl.innerHTML = buildPayrollExtraRowsHtml({
+            adjustments: adjustmentTotals,
+            sundayBonus: stats.sundayBonus || 0,
+            advance: appliedAdvance,
+            percentDeduction,
+            dedRatePercent
+        });
+    }
+
+    // ★ Финальная сумма (после вычетов и аванса)
+    document.getElementById('totalOut').textContent = Math.round(netTotal).toLocaleString();
     const stamp = document.getElementById('stamp');
     stamp.classList.remove('pop');
     void stamp.offsetWidth;
     stamp.classList.add('pop');
 
-    // ★ Учет аванса и 20%
-    const totalRow = document.querySelector('.total-row');
-    if (totalRow) {
-        let netSalaryBlock = document.getElementById('netSalaryBlock');
-        let advanceBlock = document.getElementById('advanceBlock');
-        let activeAdvance = 0;
+    // Старый блок «К выплате на руки» больше не нужен — итог уже финальный
+    document.getElementById('netSalaryBlock')?.remove();
 
-        // Загружаем активный аванс
-        try {
-            const advQ = query(
-                collection(db, 'salaryAdvances'),
-                where('employeeId', '==', EMPLOYEE_ID),
-                where('status', '==', 'active')
-            );
-            const advSnap = await getDocs(advQ);
-            advSnap.forEach(d => {
-                const data = d.data();
-                const rem = data.remainingAmount !== undefined ? data.remainingAmount : data.amount;
-                // ★ защита от конкатенации строк
-                activeAdvance += Number(rem) || 0;
-            });
-        } catch(e) {}
-
-        if (activeAdvance > 0) {
-            if (advanceBlock) {
-                advanceBlock.style.display = 'block';
-                document.getElementById('advanceAmountLabel').textContent = activeAdvance.toLocaleString() + ' ₽';
-            }
+    // ★ Финальная сумма, фактически выплаченная через админ-панель
+    const paidBlock = document.getElementById('adminPaidBlock');
+    if (paidBlock) {
+        if (currentPaidRequest) {
+            const paidAmount = Number(currentPaidRequest.paidAmount ?? currentPaidRequest.netPay ?? currentPaidRequest.finalPay) || 0;
+            document.getElementById('adminPaidAmount').textContent = Math.round(paidAmount).toLocaleString() + ' ₽';
+            const paidDate = currentPaidRequest.paidAt
+                ? new Date(currentPaidRequest.paidAt).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short', year: 'numeric' })
+                : '';
+            document.getElementById('adminPaidDate').textContent = paidDate ? `от ${paidDate}` : '';
+            paidBlock.style.display = 'block';
         } else {
-            if (advanceBlock) advanceBlock.style.display = 'none';
-            useAdvanceInCalc = false;
-        }
-
-        const hasDed = hasDeduction(EMPLOYEE_ID, settings);
-        const afterTax = hasDed ? total * (1 - DEDUCTION_RATE) : total;
-        const netTotal = Math.max(0, afterTax - (useAdvanceInCalc ? activeAdvance : 0));
-
-        if (hasDed || (useAdvanceInCalc && activeAdvance > 0)) {
-            if (!netSalaryBlock) {
-                netSalaryBlock = document.createElement('div');
-                netSalaryBlock.id = 'netSalaryBlock';
-                netSalaryBlock.className = 'net-salary-block';
-                totalRow.parentNode.insertBefore(netSalaryBlock, totalRow.nextSibling);
-            }
-
-            let html = '';
-            if (useAdvanceInCalc && activeAdvance > 0) {
-                html += `<div style="font-size:0.9rem; color:var(--red);">− аванс ${activeAdvance.toLocaleString()} ₽</div>`;
-            }
-            if (hasDed) {
-                html += `<div style="font-size:0.9rem; color:var(--teal);">− ${Math.round(DEDUCTION_RATE*100)}% вычет</div>`;
-            }
-            html += `<div style="font-size: 1.5rem; font-weight: bold; color: var(--teal);">${Math.round(netTotal).toLocaleString()} ₽</div>`;
-
-            netSalaryBlock.innerHTML = `
-            <div>
-                <div class="net-label">💰 К выплате на руки</div>
-                <div class="net-deductions">${html}</div>
-            </div>
-            <div class="net-value">${Math.round(netTotal).toLocaleString()} ₽</div>
-        `;
-        } else if (netSalaryBlock) {
-            netSalaryBlock.remove();
+            paidBlock.style.display = 'none';
         }
     }
-
-    const parts = [];
-    if (settings.payType === 'hourly') {
-        // ★ В формуле тоже используем billedHours
-        const displayHours = stats.billedHours !== undefined ? stats.billedHours : totalHours;
-        if (payBase > 0) parts.push(`<b class="f-n">${formatHours(displayHours)}ч×${(settings.hourlyRate || 0).toLocaleString()}</b>`);
-    } else {
-        if (payBase > 0) parts.push(`<b class="f-n">${days}×${settings.rDay.toLocaleString()}</b>`);
-        if (payExtra > 0) parts.push(`<b class="f-n">${extraDaysCount}×${settings.rExtra.toLocaleString()}</b>`);
-        if (ot1 > 0) parts.push(`<b class="f-1">${formatHours(ot1)}×${settings.rOt1.toLocaleString()}</b>`);
-        if (ot2 > 0) parts.push(`<b class="f-2">${formatHours(ot2)}×${settings.rOt2.toLocaleString()}</b>`);
-    }
-    if (stats.sundayBonus > 0) {
-        parts.push(`<b style="color:var(--amber);">${stats.sundayBonus.toLocaleString()}₽ (Вс)</b>`);
-    }
-    document.getElementById('formula').innerHTML = parts.length
-        ? parts.join(' + ') + ` = ${total.toLocaleString()} ₽`
-        : '—';
 
     document.getElementById('metaLine').textContent =
         `отработано ${formatHours(totalHours)} ч · норма ${formatHours(norm)} ч`;
@@ -901,6 +985,10 @@ async function refreshWeek() {
     const weekKey = getWeekKeyUTC(dates[0]);
     updateWeekLabel(dates);
     currentData = await getWeekData(weekKey, dates);
+    await Promise.all([
+        loadWeekAdjustments(weekKey),
+        loadPaidRequest(weekKey)
+    ]);
     await update();
     await checkExistingRequest();
 }
@@ -933,8 +1021,16 @@ async function init() {
         }
 
         const stats = calculateWeekPay(currentData, settings);
-        const hasDed = hasDeduction(EMPLOYEE_ID, settings);
-        const finalAmount = hasDed ? Math.round(stats.total * (1 - DEDUCTION_RATE)) : Math.round(stats.total);
+        const adjustmentTotals = getAdjustmentTotals(currentAdjustments);
+        const grossTotal = stats.total + adjustmentTotals.additionsTotal;
+        const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
+        const percentDeduction = dedRate > 0 ? grossTotal * dedRate : 0;
+        const netTotal = Math.max(
+            0,
+            grossTotal - percentDeduction - adjustmentTotals.deductionsTotal
+                - (currentPayrollResult?.activeAdvance && useAdvanceInCalc ? currentPayrollResult.activeAdvance : 0)
+        );
+        const finalAmount = Math.round(netTotal);
         const text = finalAmount.toString();
 
         try {
@@ -1040,9 +1136,14 @@ async function openSalaryModal() {
         console.warn('Ошибка загрузки авансов:', e);
     }
 
-    const hasDed = hasDeduction(EMPLOYEE_ID, settings);
-    const afterTax = hasDed ? stats.total * (1 - DEDUCTION_RATE) : stats.total;
-    const netPay = Math.max(0, afterTax - totalAdvances);
+    const adjustmentTotals = getAdjustmentTotals(currentAdjustments);
+    const grossTotal = stats.total + adjustmentTotals.additionsTotal;
+    const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
+    const hasDed = dedRate > 0;
+    const dedRatePercent = Math.round(dedRate * 10000) / 100;
+    const percentDeduction = hasDed ? grossTotal * dedRate : 0;
+    const netBeforeAdvance = Math.max(0, grossTotal - percentDeduction - adjustmentTotals.deductionsTotal);
+    const netPay = Math.max(0, netBeforeAdvance - totalAdvances);
 
     _modalData = {
         weekKey,
@@ -1051,8 +1152,13 @@ async function openSalaryModal() {
         totalAdvances,
         deductAmount: totalAdvances, // по умолчанию — вся сумма аванса
         hasDeduction: hasDed,
+        dedRatePercent,
+        percentDeduction,
+        adjustmentTotals,
+        grossTotal,
+        netBeforeAdvance,
         netPay: netPay,
-        afterTax: afterTax
+        afterTax: netBeforeAdvance
     };
 
     document.getElementById('salaryModalPeriod').textContent = weekRange;
@@ -1065,7 +1171,7 @@ async function openSalaryModal() {
         if (hasDed) {
             netRow.style.display = 'flex';
             const netEl = document.getElementById('salaryModalNet');
-            if (netEl) netEl.textContent = '−' + Math.round(DEDUCTION_RATE * 100) + '% → ' + Math.round(netPay).toLocaleString() + ' ₽';
+            if (netEl) netEl.textContent = '−' + dedRatePercent + '% → ' + Math.round(netPay).toLocaleString() + ' ₽';
         } else {
             netRow.style.display = 'none';
         }
@@ -1077,6 +1183,37 @@ async function openSalaryModal() {
         document.getElementById('salaryModalBonus').textContent = '+' + stats.sundayBonus.toLocaleString() + ' ₽';
     } else {
         bonusRow.style.display = 'none';
+    }
+
+    // ★ Надбавки, ретушь, ручные вычеты и процент вычета в модалке запроса
+    const adjRowsEl = document.getElementById('salaryModalAdjustments');
+    if (adjRowsEl) {
+        const rows = [];
+        adjustmentTotals.bonuses.filter(line => line.amount > 0).forEach(line => {
+            rows.push(`<div class="salary-extra-row bonus">
+                <span class="extra-label">🌟 ${escapeHtml(line.label || 'Надбавка')}</span>
+                <span class="extra-value">+${Math.round(line.amount).toLocaleString()} ₽</span>
+            </div>`);
+        });
+        if (adjustmentTotals.retouchAmount > 0) {
+            rows.push(`<div class="salary-extra-row bonus">
+                <span class="extra-label">🖌 Ретушь (${adjustmentTotals.retouch.count} × ${adjustmentTotals.retouch.rate.toLocaleString()} ₽)</span>
+                <span class="extra-value">+${Math.round(adjustmentTotals.retouchAmount).toLocaleString()} ₽</span>
+            </div>`);
+        }
+        adjustmentTotals.deductions.filter(line => line.amount > 0).forEach(line => {
+            rows.push(`<div class="salary-extra-row" style="background:rgba(229,72,77,.08); border:1px solid rgba(229,72,77,.25);">
+                <span class="extra-label">➖ ${escapeHtml(line.label || 'Вычет')}</span>
+                <span class="extra-value" style="color:var(--red);">−${Math.round(line.amount).toLocaleString()} ₽</span>
+            </div>`);
+        });
+        if (hasDed) {
+            rows.push(`<div class="salary-extra-row" style="background:rgba(62,207,168,.08); border:1px solid rgba(62,207,168,.25);">
+                <span class="extra-label">💰 Вычет ${dedRatePercent}%</span>
+                <span class="extra-value" style="color:var(--teal);">−${Math.round(percentDeduction).toLocaleString()} ₽</span>
+            </div>`);
+        }
+        adjRowsEl.innerHTML = rows.join('');
     }
 
     const advanceRow = document.getElementById('salaryModalAdvanceRow');
@@ -1091,7 +1228,7 @@ async function openSalaryModal() {
             let deduct = parseFloat(deductInput.value) || 0;
             if (deduct > totalAdvances) deduct = totalAdvances;
             if (deduct < 0) deduct = 0;
-            const newNetPay = Math.max(0, afterTax - deduct);
+            const newNetPay = Math.max(0, netBeforeAdvance - deduct);
             document.getElementById('salaryModalFinal').textContent = Math.round(newNetPay).toLocaleString();
             _modalData.netPay = newNetPay;
             _modalData.deductAmount = deduct;
@@ -1134,7 +1271,11 @@ async function confirmSalaryRequest() {
     const cancelBtn = document.getElementById('salaryModalCancel');
     if (!_modalData || !confirmBtn) return;
 
-    const { weekKey, weekRange, stats, totalAdvances, deductAmount, hasDeduction: hasDed, netPay } = _modalData;
+    const {
+        weekKey, weekRange, stats, totalAdvances, deductAmount,
+        hasDeduction: hasDed, netPay, grossTotal, adjustmentTotals,
+        dedRatePercent, percentDeduction
+    } = _modalData;
 
     confirmBtn.disabled = true;
     cancelBtn.disabled = true;
@@ -1143,6 +1284,7 @@ async function confirmSalaryRequest() {
     // ★ защита от undefined/NaN
     const safeNetPay = Number.isFinite(Number(netPay)) ? Math.round(Number(netPay)) : Math.round(stats.total);
     const safeDeductAmount = Number.isFinite(Number(deductAmount)) ? Number(deductAmount) : 0;
+    const safeGrossTotal = Number.isFinite(Number(grossTotal)) ? Math.round(Number(grossTotal)) : Math.round(stats.total);
 
     try {
         // 1. Сохраняем в Firebase
@@ -1153,8 +1295,15 @@ async function confirmSalaryRequest() {
             weekRange: weekRange,
             days: stats.days,
             totalHours: stats.totalHours,
-            total: stats.total,
+            total: safeGrossTotal,
+            baseTotal: Math.round(stats.total),
             sundayBonus: stats.sundayBonus || 0,
+            bonusesTotal: Math.round(adjustmentTotals.bonusesTotal + adjustmentTotals.retouchAmount),
+            retouchAmount: Math.round(adjustmentTotals.retouchAmount),
+            deductionsTotal: Math.round(adjustmentTotals.deductionsTotal),
+            deductRatePercent: dedRatePercent,
+            percentDeduction: Math.round(percentDeduction),
+            adjustments: adjustmentTotals,
             advances: totalAdvances,
             deductAmount: safeDeductAmount, // ★ сумма, которую сотрудник решил удержать
             finalPay: safeNetPay,           // ★ сумма к выплате
