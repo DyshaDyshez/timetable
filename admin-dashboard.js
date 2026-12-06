@@ -38,6 +38,7 @@ import {
     DEDUCTION_TEMPLATES,
     BONUS_TEMPLATES
 } from './modules/adjustments.js';
+import { EMPLOYEE_ROLES, canReportLayouts } from './modules/roles.js';
 
 
 
@@ -270,6 +271,7 @@ function getEmployeeSettings(employeeId) {
             hpd: s.hpd || 8,
             sundayBonusEnabled: s.sundayBonusEnabled === true,
             sundayBonusAmount: s.sundayBonusAmount || 1000,
+            role: s.role || '',
             deductRate: s.deductRate !== undefined && s.deductRate !== null && s.deductRate !== ''
                 ? Number(s.deductRate)
                 : defaultDeductRate,
@@ -281,6 +283,7 @@ function getEmployeeSettings(employeeId) {
         rDay: 3000, rExtra: 3500, rOt1: 400, rOt2: 800, otLimit: 5, hpd: 8,
         sundayBonusEnabled: false,
         sundayBonusAmount: 1000,
+        role: '',
         deductRate: defaultDeductRate,
         deductionDisabled: false
     };
@@ -319,9 +322,10 @@ function calculatePayroll({ employeeId, settings, stats, weekKey, activeAdvance 
 }
 
 /** Строки расшифровки надбавок/вычетов для модалок админа */
-function payrollBreakdownHtml(payroll) {
+function payrollBreakdownHtml(payroll, employeeRole = '') {
     if (!payroll) return '';
     const adj = payroll.adjustments;
+    const isPrinter = canReportLayouts(employeeRole);
     const lines = [];
 
     adj.bonuses.filter(line => line.amount > 0).forEach(line => {
@@ -333,7 +337,7 @@ function payrollBreakdownHtml(payroll) {
 
     if (adj.retouchAmount > 0) {
         lines.push(`<div style="display:flex; justify-content:space-between; gap:10px; color:var(--amber2); font-size:.8rem; padding:3px 0;">
-            <span>🖌 Ретушь (${adj.retouch.count} × ${adj.retouch.rate.toLocaleString()} ₽)</span>
+            <span>${isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь'} (${adj.retouch.count} × ${adj.retouch.rate.toLocaleString()} ₽)</span>
             <b style="white-space:nowrap;">+${Math.round(adj.retouchAmount).toLocaleString()} ₽</b>
         </div>`);
     }
@@ -1324,11 +1328,16 @@ function updateRetouchTotal() {
 window.updateRetouchTotal = updateRetouchTotal;
 
 /** Редактор надбавок/вычетов/ретуши прямо в модалке выплаты */
-function payoutAdjustmentEditorHtml(adjustments) {
+function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
     const adj = normalizeAdjustments(adjustments);
+    const isPrinter = canReportLayouts(employeeRole);
+    const retouchTitle = isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь';
+    const retouchHint = isPrinter
+        ? 'Ставка за макет × количество макетов, которое указал сотрудник.'
+        : 'Ставка за макет × количество обработанных макетов.';
     return `
         <div id="payoutAdjustmentEditor" style="background:rgba(255,255,255,.025); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:16px;">
-            <div style="font-size:.9rem; font-weight:700; color:var(--amber); margin-bottom:4px;">🧾 Надбавки, вычеты и ретушь</div>
+            <div style="font-size:.9rem; font-weight:700; color:var(--amber); margin-bottom:4px;">🧾 Надбавки, вычеты и ${isPrinter ? 'макеты' : 'ретушь'}</div>
             <div style="font-size:.68rem; color:var(--mut); margin-bottom:4px;">
                 Сохраняются только за эту неделю. Процент вычета берётся из настроек сотрудника.
             </div>
@@ -1351,10 +1360,10 @@ function payoutAdjustmentEditorHtml(adjustments) {
 
             <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
                 <div style="font-size:.78rem; color:var(--mut); font-weight:700; margin-bottom:4px; text-transform:uppercase; letter-spacing:.05em;">
-                    🖌 Ретушь
+                    ${retouchTitle}
                 </div>
                 <div style="font-size:.7rem; color:var(--mut); margin-bottom:8px;">
-                    Ставка за макет × количество обработанных макетов.
+                    ${retouchHint}
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                     <div class="field">
@@ -1367,7 +1376,7 @@ function payoutAdjustmentEditorHtml(adjustments) {
                     </div>
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(62,207,168,.08); border:1px dashed var(--teal); border-radius:8px; padding:10px 12px; margin-top:4px;">
-                    <span style="font-size:.78rem; color:var(--mut);">Итого за ретушь:</span>
+                    <span style="font-size:.78rem; color:var(--mut);">Итого за ${isPrinter ? 'макеты' : 'ретушь'}:</span>
                     <b id="adj_retouchTotal" style="color:var(--teal); font-family:var(--mono); font-size:1rem;">
                         ${Math.round((adj.retouch.rate || RETOUCH_DEFAULT_RATE) * (adj.retouch.count || 0)).toLocaleString()} ₽
                     </b>
@@ -1387,6 +1396,12 @@ window.showEmployeeSettings = function(employeeId) {
     const { start, end, weekKey } = getWeekRange(currentSalaryWeek);
     const weekLabel = `${formatDateShort(start)} – ${formatDateShort(end)} (${weekKey})`;
     const adjustments = getWeekAdjustments(employeeId, weekKey);
+    const isPrinter = canReportLayouts(settings.role);
+    const retouchLabel = isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь';
+    const retouchHintText = isPrinter
+        ? 'Ставка за макет × количество, которое указал сотрудник.'
+        : 'Ставка за макет × количество обработанных макетов.';
+    const retouchTotalLabel = isPrinter ? 'Итого за макеты:' : 'Итого за ретушь:';
 
 
     const modal = document.getElementById('modalOverlay');
@@ -1415,7 +1430,7 @@ window.showEmployeeSettings = function(employeeId) {
                 <span>Не применять вычет (выплачивать полную сумму)</span>
             </label>
             <div style="font-size:.65rem; color:var(--mut); margin-top:6px;">
-                Процент применяется к начислению за неделю: оклад + надбавки + ретушь.
+                Процент применяется к начислению за неделю: оклад + надбавки + ${isPrinter ? 'макеты' : 'ретушь'}.
             </div>
         </div>
     `;
@@ -1424,6 +1439,21 @@ window.showEmployeeSettings = function(employeeId) {
         <div class="field" style="background:rgba(255,181,46,.1); padding:10px; border-radius:8px; margin-bottom:12px; border:1px dashed var(--amber);">
             <label style="color:var(--amber); font-weight:bold;">✏️ Имя сотрудника (Фамилия И.)</label>
             <input type="text" id="set_name" value="${(emp.name || '').replace(/"/g, '&quot;')}" placeholder="Например: Каюдин И." style="font-size:1.1rem; font-weight:bold; padding:10px;">
+        </div>
+        <div class="role-block">
+            <span class="role-title">👤 Роль сотрудника</span>
+            <div class="role-chips" id="roleChips">
+                ${EMPLOYEE_ROLES.map(role => `
+                    <button type="button" class="role-chip ${settings.role === role.key ? 'active' : ''}" data-role="${role.key}">
+                        <span class="role-icon">${role.icon}</span>
+                        <span class="role-label">${role.label}</span>
+                    </button>
+                `).join('')}
+            </div>
+            <input type="hidden" id="set_role" value="${settings.role || ''}">
+            <div class="role-hint">
+                Роль «Печатник» позволяет сотруднику самому указывать количество сделанных макетов. Нажмите на роль ещё раз, чтобы снять её.
+            </div>
         </div>
         <div class="pay-type-block">
             <span class="pay-type-title">💵 Тип оплаты</span>
@@ -1486,10 +1516,10 @@ window.showEmployeeSettings = function(employeeId) {
 
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
             <div style="font-size:.78rem; color:var(--mut); font-weight:700; margin-bottom:4px; text-transform:uppercase; letter-spacing:.05em;">
-                🖌 Ретушь
+                ${retouchLabel}
             </div>
             <div style="font-size:.7rem; color:var(--mut); margin-bottom:8px;">
-                Ставка за макет × количество обработанных макетов.
+                ${retouchHintText}
             </div>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                 <div class="field">
@@ -1502,7 +1532,7 @@ window.showEmployeeSettings = function(employeeId) {
                 </div>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(62,207,168,.08); border:1px dashed var(--teal); border-radius:8px; padding:10px 12px; margin-top:4px;">
-                <span style="font-size:.78rem; color:var(--mut);">Итого за ретушь:</span>
+                <span style="font-size:.78rem; color:var(--mut);">${retouchTotalLabel}</span>
                 <b id="adj_retouchTotal" style="color:var(--teal); font-family:var(--mono); font-size:1rem;">
                     ${Math.round((adjustments.retouch.rate || RETOUCH_DEFAULT_RATE) * (adjustments.retouch.count || 0)).toLocaleString()} ₽
                 </b>
@@ -1537,6 +1567,22 @@ window.showEmployeeSettings = function(employeeId) {
             });
         });
 
+        // ★ Выбор роли сотрудника (повторный клик снимает роль)
+        const roleChips = document.getElementById('roleChips');
+        const roleInput = document.getElementById('set_role');
+        roleChips?.querySelectorAll('.role-chip').forEach(chip => {
+            chip.addEventListener('click', () => {
+                const wasActive = chip.classList.contains('active');
+                roleChips.querySelectorAll('.role-chip').forEach(c => c.classList.remove('active'));
+                if (!wasActive) {
+                    chip.classList.add('active');
+                    if (roleInput) roleInput.value = chip.dataset.role || '';
+                } else {
+                    if (roleInput) roleInput.value = '';
+                }
+            });
+        });
+
     document.getElementById('modalSaveBtn').addEventListener('click', async () => {
         const newName = (document.getElementById('set_name')?.value || '').trim();
         const deductRateValue = parseFloat(document.getElementById('set_deductRate')?.value);
@@ -1553,7 +1599,8 @@ window.showEmployeeSettings = function(employeeId) {
             sundayBonusAmount: parseFloat(document.getElementById('set_sundayBonusAmount')?.value) || 1000,
             pin: document.getElementById('set_pin')?.value.trim() || '',
             deductRate: Number.isFinite(deductRateValue) ? Math.min(Math.max(deductRateValue, 0), 100) : 0,
-            deductionDisabled: document.getElementById('set_deductionDisabled')?.checked || false
+            deductionDisabled: document.getElementById('set_deductionDisabled')?.checked || false,
+            role: document.getElementById('set_role')?.value || ''
         };
 
         const adjustmentsPayload = {
@@ -1572,6 +1619,7 @@ window.showEmployeeSettings = function(employeeId) {
                 sundayBonusAmount: data.sundayBonusAmount,
                 deductRate: data.deductRate,
                 deductionDisabled: data.deductionDisabled,
+                role: data.role,
                 updatedAt: new Date().toISOString()
             };
             
@@ -1719,7 +1767,7 @@ window.viewWeekDetails = function(employeeId, weekKey) {
             </div>
         </div>
 
-        ${payrollBreakdownHtml(payroll)}
+        ${payrollBreakdownHtml(payroll, settings.role)}
 
         ${(hasDed || activeAdv > 0) ? `
             <div style="background:rgba(62,207,168,.12); padding:12px 14px; border-radius:8px; margin-bottom:12px; border:1px dashed var(--teal);">
@@ -2701,7 +2749,7 @@ window.showRequestDetails = function(requestId) {
             </div>
         </div>
 
-        ${payoutAdjustmentEditorHtml(payroll.adjustments)}
+        ${payoutAdjustmentEditorHtml(payroll.adjustments, settings.role)}
 
         <!-- ★ Ручная корректировка: две стороны -->
         <div style="background:rgba(255,181,46,.08); padding:12px 14px; border-radius:10px; margin-bottom:16px; border:1px dashed var(--amber);">
@@ -2730,7 +2778,7 @@ window.showRequestDetails = function(requestId) {
             </div>
         </div>
 
-        <div id="adminPayrollBreakdown">${payrollBreakdownHtml(payroll)}</div>
+        <div id="adminPayrollBreakdown">${payrollBreakdownHtml(payroll, settings.role)}</div>
 
         ${activeAdv > 0 ? `
             <div style="background:rgba(229,72,77,.1); padding:14px; border-radius:10px; border:1px dashed var(--red); margin-bottom:16px;">
@@ -2816,7 +2864,7 @@ window.showRequestDetails = function(requestId) {
             adjustments: draftTotals,
             percentDeduction,
             dedRatePercent: payroll.dedRatePercent
-        });
+        }, settings.role);
     }
 
     // ★ Универсальная функция пересчёта — работает в обе стороны

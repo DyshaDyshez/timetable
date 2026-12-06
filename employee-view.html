@@ -1156,6 +1156,46 @@
      /* Сделаем её чуть бледнее, чтобы не перебивала итог */
 }
 
+/* ★ Печатник: строка «Сделано макетов» */
+.layouts-row .lbl { white-space: nowrap; }
+
+.layouts-input {
+    width: 76px;
+    padding: 4px 8px;
+    border: 1px solid rgba(38, 32, 21, 0.35);
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.55);
+    color: var(--inkp);
+    font-family: var(--mono);
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+.layouts-input:focus {
+    outline: none;
+    border-color: var(--teal);
+    background: #fff;
+}
+
+.layouts-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.layouts-row .qty {
+    white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+    .layouts-row .lbl {
+        white-space: normal;
+    }
+    .layouts-input {
+        width: 64px;
+    }
+}
+
     </style>
 </head>
 <body>
@@ -1181,6 +1221,7 @@
                 <span class="chip"><i style="background:var(--teal)"></i><span id="chip1">1–5 день · 3 000 ₽</span></span>
                 <span class="chip"><i style="background:var(--amber)"></i><span id="chip2">6–7 день · 3 500 ₽</span></span>
                 <span class="chip"><i style="background:var(--red)"></i><span id="chip3">переработка · 400 / 800 ₽/ч</span></span>
+                <span class="chip" id="roleChip" style="display:none;"><i style="background:var(--amber)"></i><span id="roleChipLabel"></span></span>
             </div>
         </header>
 
@@ -1286,6 +1327,15 @@
                     </div>
 
                     <div class="sep"></div>
+
+                    <!-- ★ Печатник: количество сделанных макетов (заполняет сотрудник) -->
+                    <div class="row layouts-row" id="layoutsRow" style="display:none;">
+                        <span class="lbl">🖨 Сделано макетов</span>
+                        <input class="layouts-input" id="layoutsCountInput" type="number" min="0" step="1" inputmode="numeric" placeholder="0" aria-label="Сколько макетов сделано">
+                        <span class="qty" id="layoutsRate"></span>
+                        <span class="dots"></span>
+                        <span class="val" id="layoutsAmount" style="color:var(--teal);">0 ₽</span>
+                    </div>
 
                     <!-- ★ Вычеты, надбавки, премии и ретушь от администратора -->
                     <div id="payrollExtraRows"></div>

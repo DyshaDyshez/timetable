@@ -15,7 +15,8 @@
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
 import { getDeductionRate } from './modules/deductions.js';
-import { getAdjustmentTotals, normalizeAdjustments } from './modules/adjustments.js';
+import { getAdjustmentTotals, normalizeAdjustments, RETOUCH_DEFAULT_RATE } from './modules/adjustments.js';
+import { canReportLayouts, getRoleByKey } from './modules/roles.js';
 
 const { db, doc, getDoc, setDoc, collection, query, where, getDocs, addDoc } = window;
 
@@ -49,7 +50,8 @@ let settings = {
     payType: 'daily', hourlyRate: 0,
     rDay: 3000, rExtra: 3500, rOt1: 400, rOt2: 800, otLimit: 5, hpd: 8,
     sundayBonusEnabled: false, sundayBonusAmount: 1000,
-    deductionDisabled: false
+    deductionDisabled: false,
+    role: ''
 };
 
 // Для календаря
@@ -112,11 +114,12 @@ function escapeHtml(value) {
 }
 
 /** Строки расшифровки: надбавки (зелёным) → вычеты (красным) → вычет % */
-function buildPayrollExtraRowsHtml(payroll) {
+function buildPayrollExtraRowsHtml(payroll, role = '') {
     const adj = payroll.adjustments;
     const rows = [];
     const green = 'var(--teal)';
     const red = 'var(--red)';
+    const isPrinter = canReportLayouts(role);
 
     const addRow = (label, qty, value, color) => {
         rows.push(`
@@ -138,7 +141,7 @@ function buildPayrollExtraRowsHtml(payroll) {
         addRow(`🌟 ${escapeHtml(line.label || 'Надбавка')}`, 'надбавка',
             '+' + Math.round(line.amount).toLocaleString() + ' ₽', green);
     });
-    if (adj.retouchAmount > 0) {
+    if (adj.retouchAmount > 0 && !isPrinter) {
         addRow('🖌 Ретушь',
             `${adj.retouch.count} макет(ов) × ${adj.retouch.rate.toLocaleString()} ₽`,
             '+' + Math.round(adj.retouchAmount).toLocaleString() + ' ₽', green);
@@ -213,7 +216,8 @@ async function loadSettings() {
                 deductRate: data.deductRate !== undefined && data.deductRate !== null && data.deductRate !== ''
                     ? Number(data.deductRate)
                     : undefined,
-                deductionDisabled: data.deductionDisabled === true
+                deductionDisabled: data.deductionDisabled === true,
+                role: data.role || ''
             };
         }
         const ids = ['rDay','rExtra','rOt1','rOt2','otLimit'];
@@ -277,6 +281,114 @@ async function loadPaidRequest(weekKey) {
     } catch (e) {
         console.warn('Не удалось загрузить информацию о выплате:', e);
         currentPaidRequest = null;
+    }
+}
+
+// ============================================
+// ★ РОЛЬ И МАКЕТЫ (для печатника)
+// ============================================
+
+function renderRoleChip() {
+    const chip = document.getElementById('roleChip');
+    const label = document.getElementById('roleChipLabel');
+    if (!chip || !label) return;
+    const role = getRoleByKey(settings.role);
+    if (!role) {
+        chip.style.display = 'none';
+        return;
+    }
+    label.textContent = role.label;
+    chip.style.display = '';
+}
+
+function layoutsRate() {
+    return Number(currentAdjustments?.retouch?.rate) || RETOUCH_DEFAULT_RATE;
+}
+
+function updateLayoutsAmountPreview() {
+    const input = document.getElementById('layoutsCountInput');
+    const amountEl = document.getElementById('layoutsAmount');
+    if (!input || !amountEl) return;
+    const count = Math.max(0, Math.floor(Number(input.value) || 0));
+    amountEl.textContent = Math.round(layoutsRate() * count).toLocaleString() + ' ₽';
+}
+
+function renderLayoutsRow() {
+    const row = document.getElementById('layoutsRow');
+    if (!row) return;
+
+    if (!canReportLayouts(settings.role)) {
+        row.style.display = 'none';
+        return;
+    }
+
+    row.style.display = '';
+
+    const input = document.getElementById('layoutsCountInput');
+    const rateEl = document.getElementById('layoutsRate');
+    const count = Number(currentAdjustments?.retouch?.count) || 0;
+    const rate = layoutsRate();
+    const isPaid = !!currentPaidRequest;
+
+    if (rateEl) rateEl.textContent = `× ${rate.toLocaleString()} ₽${isPaid ? ' · оплачено' : ''}`;
+    if (input) {
+        if (document.activeElement !== input) input.value = count;
+        input.disabled = isPaid;
+        input.title = isPaid ? 'Неделя уже оплачена — изменение недоступно' : '';
+    }
+
+    updateLayoutsAmountPreview();
+}
+
+async function saveLayoutsCount() {
+    if (!canReportLayouts(settings.role)) return;
+    if (currentPaidRequest) {
+        showToast('🔒 Неделя уже оплачена — изменить нельзя');
+        return;
+    }
+
+    const input = document.getElementById('layoutsCountInput');
+    if (!input) return;
+
+    const count = Math.max(0, Math.floor(Number(input.value) || 0));
+    input.value = count;
+
+    const dates = getWeekDatesUTC(currentWeekOffset);
+    const weekKey = getWeekKeyUTC(dates[0]);
+    const docRef = doc(db, 'salaryAdjustments', `${EMPLOYEE_ID}_${weekKey}`);
+
+    try {
+        const snap = await getDoc(docRef);
+        const existing = snap.exists() ? snap.data() : {};
+        const existingRetouch = existing.retouch || {};
+        // Ставку задаёт админ — сохраняем её, меняем только количество.
+        const rate = Number(existingRetouch.rate)
+            || Number(currentAdjustments?.retouch?.rate)
+            || RETOUCH_DEFAULT_RATE;
+
+        await setDoc(docRef, {
+            employeeId: EMPLOYEE_ID,
+            employeeName,
+            weekKey,
+            retouch: {
+                enabled: count > 0,
+                rate,
+                count
+            },
+            updatedAt: new Date().toISOString(),
+            updatedBy: 'employee'
+        }, { merge: true });
+
+        currentAdjustments = normalizeAdjustments({
+            ...existing,
+            retouch: { enabled: count > 0, rate, count }
+        });
+
+        await update();
+        showToast('✅ Количество макетов сохранено');
+    } catch (e) {
+        console.error('Не удалось сохранить количество макетов:', e);
+        showToast('❌ Не удалось сохранить макеты');
     }
 }
 
@@ -609,8 +721,11 @@ async function update() {
             advance: appliedAdvance,
             percentDeduction,
             dedRatePercent
-        });
+        }, settings.role);
     }
+
+    // ★ Печатник: строка «Сделано макетов» с возможностью редактирования
+    renderLayoutsRow();
 
     // ★ Финальная сумма (после вычетов и аванса)
     document.getElementById('totalOut').textContent = Math.round(netTotal).toLocaleString();
@@ -999,9 +1114,18 @@ async function init() {
     await loadSettings();
     await loadAttendance();
     buildUI();
+    renderRoleChip();
     initMinimap();
     initSalaryModal();
     initAdvanceModal();
+
+    // ★ Печатник: сохранение количества сделанных макетов
+    const layoutsInput = document.getElementById('layoutsCountInput');
+    if (layoutsInput) {
+        layoutsInput.addEventListener('input', updateLayoutsAmountPreview);
+        layoutsInput.addEventListener('change', saveLayoutsCount);
+    }
+
     await refreshWeek();
     await loadMyAdvances();
 
