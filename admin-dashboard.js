@@ -75,6 +75,7 @@ let isRendering = false;
 let renderTimeout = null;
 let isSaving = false;
 let scheduleTableReady = false;
+let activeTab = 'salary';
 
 // ============================================
 // АВТОРИЗАЦИЯ
@@ -104,6 +105,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
         document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
         const target = document.getElementById('tab' + btn.dataset.tab.charAt(0).toUpperCase() + btn.dataset.tab.slice(1));
         if (target) target.classList.add('active');
+        activeTab = btn.dataset.tab;
         if (btn.dataset.tab === 'attendance') renderAttendance();
         if (btn.dataset.tab === 'schedule') {
             scheduleTableReady = true;
@@ -226,8 +228,9 @@ function startListening() {
 function scheduleRender() {
     clearTimeout(renderTimeout);
     renderTimeout = setTimeout(() => {
-        if (!isRendering && !isSaving) renderAll();
-    }, 500);
+        if (isRendering || isSaving) return;
+        renderAll();
+    }, 100);
 }
 
 function renderAll() {
@@ -241,7 +244,7 @@ function renderAll() {
         }
         renderSalary();
         renderRequestsBanner();
-        if (Object.keys(allAttendance).length > 0) renderAttendance();
+        if (activeTab === 'attendance' && Object.keys(allAttendance).length > 0) renderAttendance();
         if (scheduleTableReady) renderSchedule();
     } catch (e) {
         console.error(e);
