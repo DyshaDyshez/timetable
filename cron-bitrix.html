@@ -28,11 +28,11 @@
 
     <script type="module">
         import { firebaseConfig } from './config.js';
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { initializeApp } from "./vendor/firebase/firebase-app.js";
         import { 
             getFirestore, 
             collection, doc, getDocs, getDoc
-        } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+        } from "./vendor/firebase/firebase-firestore.js";
         import { calculateWeekPay } from './modules/calculator.js';
         import { calculateDayHoursFromLogs } from './modules/attendance.js';
         import { DEDUCTION_EMPLOYEES, DEDUCTION_RATE, hasDeduction } from './modules/deductions.js';

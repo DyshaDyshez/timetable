@@ -1,18 +1,18 @@
 // admin.js
 
 import { firebaseConfig } from './config.js';
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+import { initializeApp } from "./vendor/firebase/firebase-app.js";
 import { 
     getFirestore, 
     collection, doc, getDocs, addDoc, updateDoc, deleteDoc, 
     query, where, onSnapshot, getDoc 
-} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+} from "./vendor/firebase/firebase-firestore.js";
 import { 
     getAuth, 
     signInWithEmailAndPassword, 
     onAuthStateChanged, 
     signOut 
-} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+} from "./vendor/firebase/firebase-auth.js";
 
 // Импорт модуля аудита
 import { initAudit, logAction } from './modules/audit.js';

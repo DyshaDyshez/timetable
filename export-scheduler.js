@@ -1,7 +1,7 @@
 // export-scheduler.js
 // Экспорт текущей недели в Bitrix24 и Google Sheets
 
-import { getFirestore, collection, getDocs, doc, getDoc, query, where } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+import { getFirestore, collection, getDocs, doc, getDoc, query, where } from "./vendor/firebase/firebase-firestore.js";
 import { calculateWeekPay } from './modules/calculator.js';
 import { buildWeekDataFromAttendance } from './modules/attendance.js';
 import { syncToGoogle } from './google-sync.js';

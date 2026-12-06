@@ -1,6 +1,6 @@
 // modules/audit.js
-import { getFirestore, collection, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
-import { getAuth } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+import { getFirestore, collection, addDoc, serverTimestamp } from "../vendor/firebase/firebase-firestore.js";
+import { getAuth } from "../vendor/firebase/firebase-auth.js";
 
 let db = null;
 

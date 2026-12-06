@@ -13,17 +13,17 @@
 // + ★ КОЛОНКА «−20%» и скрытое управление вычетом
 
 import { firebaseConfig } from './config.js';
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+import { initializeApp } from "./vendor/firebase/firebase-app.js";
 import { 
     initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
     collection, doc, getDocs, addDoc, updateDoc, deleteDoc, setDoc,
     query, where, onSnapshot, getDoc
-} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+} from "./vendor/firebase/firebase-firestore.js";
 import { 
     getAuth, 
     onAuthStateChanged, 
     signOut 
-} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+} from "./vendor/firebase/firebase-auth.js";
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
 
