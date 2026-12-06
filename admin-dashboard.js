@@ -1583,33 +1583,39 @@ window.showEmployeeSettings = function(employeeId) {
             });
         });
 
-    document.getElementById('modalSaveBtn').addEventListener('click', async () => {
-        const newName = (document.getElementById('set_name')?.value || '').trim();
-        const deductRateValue = parseFloat(document.getElementById('set_deductRate')?.value);
-        
-        const data = {
-            payType: document.querySelector('input[name="set_payType"]:checked')?.value || 'daily',
-            hourlyRate: parseFloat(document.getElementById('set_hourlyRate')?.value) || 0,
-            rDay: parseFloat(document.getElementById('set_rDay')?.value) || 3000,
-            rExtra: parseFloat(document.getElementById('set_rExtra')?.value) || 3500,
-            rOt1: parseFloat(document.getElementById('set_rOt1')?.value) || 400,
-            rOt2: parseFloat(document.getElementById('set_rOt2')?.value) || 800,
-            otLimit: parseFloat(document.getElementById('set_otLimit')?.value) || 5,
-            sundayBonusEnabled: document.getElementById('set_sundayBonusEnabled')?.checked || false,
-            sundayBonusAmount: parseFloat(document.getElementById('set_sundayBonusAmount')?.value) || 1000,
-            pin: document.getElementById('set_pin')?.value.trim() || '',
-            deductRate: Number.isFinite(deductRateValue) ? Math.min(Math.max(deductRateValue, 0), 100) : 0,
-            deductionDisabled: document.getElementById('set_deductionDisabled')?.checked || false,
-            role: document.getElementById('set_role')?.value || ''
-        };
+    const saveBtn = document.getElementById('modalSaveBtn');
+    saveBtn.addEventListener('click', async () => {
+        if (saveBtn.dataset.busy === '1') return;
+        saveBtn.dataset.busy = '1';
+        saveBtn.disabled = true;
+        saveBtn.textContent = '⏳ Сохранение...';
 
-        const adjustmentsPayload = {
-            deductions: readAdjustmentLines('deduction'),
-            bonuses: readAdjustmentLines('bonus'),
-            retouch: readRetouchDraft()
-        };
-        
         try {
+            const newName = (document.getElementById('set_name')?.value || '').trim();
+            const deductRateValue = parseFloat(document.getElementById('set_deductRate')?.value);
+
+            const data = {
+                payType: document.querySelector('input[name="set_payType"]:checked')?.value || 'daily',
+                hourlyRate: parseFloat(document.getElementById('set_hourlyRate')?.value) || 0,
+                rDay: parseFloat(document.getElementById('set_rDay')?.value) || 3000,
+                rExtra: parseFloat(document.getElementById('set_rExtra')?.value) || 3500,
+                rOt1: parseFloat(document.getElementById('set_rOt1')?.value) || 400,
+                rOt2: parseFloat(document.getElementById('set_rOt2')?.value) || 800,
+                otLimit: parseFloat(document.getElementById('set_otLimit')?.value) || 5,
+                sundayBonusEnabled: document.getElementById('set_sundayBonusEnabled')?.checked || false,
+                sundayBonusAmount: parseFloat(document.getElementById('set_sundayBonusAmount')?.value) || 1000,
+                pin: document.getElementById('set_pin')?.value.trim() || '',
+                deductRate: Number.isFinite(deductRateValue) ? Math.min(Math.max(deductRateValue, 0), 100) : 0,
+                deductionDisabled: document.getElementById('set_deductionDisabled')?.checked || false,
+                role: document.getElementById('set_role')?.value || ''
+            };
+
+            const adjustmentsPayload = {
+                deductions: readAdjustmentLines('deduction'),
+                bonuses: readAdjustmentLines('bonus'),
+                retouch: readRetouchDraft()
+            };
+
             const payload = {
                 payType: data.payType,
                 hourlyRate: data.hourlyRate,
@@ -1683,7 +1689,11 @@ window.showEmployeeSettings = function(employeeId) {
                 
         } catch (error) {
             console.error('Ошибка сохранения:', error);
-            showNotification('❌ Ошибка сохранения настроек', true);
+            saveBtn.dataset.busy = '';
+            saveBtn.disabled = false;
+            saveBtn.textContent = '💾 Сохранить';
+            const detail = error?.code ? `${error.code}: ${error.message}` : (error?.message || String(error));
+            showNotification('❌ Ошибка сохранения: ' + detail, true);
         }
     });
 
@@ -2200,9 +2210,8 @@ function showNotification(message, isError = false) {
 function renderRequestsBanner() {
     const banner = document.getElementById('requestsBanner');
     const text = document.getElementById('requestsBannerText');
-    const sub = document.getElementById('requestsBannerSub');
     const btn = document.getElementById('requestsBannerBtn');
-    if (!banner) return;
+    if (!banner || !text) return;
 
     const reqsZp = Object.values(allRequests).filter(r => r.status === 'pending');
     const reqsAdv = Object.values(allAdvanceRequests);
@@ -2222,11 +2231,16 @@ function renderRequestsBanner() {
     if (reqsZp.length > 0 && reqsAdv.length > 0) html += ` | `;
     if (reqsAdv.length > 0) html += `🏦 ${reqsAdv.length} Аванс (${totalAdv.toLocaleString()} ₽)`;
 
-    text.innerHTML = `${html}<small>Нажмите, чтобы обработать</small>`;
-    sub.textContent = [
-        ...reqsZp.map(r => `${r.employeeName} (ЗП)`),
-        ...reqsAdv.map(r => `${r.employeeName} (Аванс)`)
-    ].join(' · ');
+    text.innerHTML = `${html}<small id="requestsBannerSub"></small>`;
+    const sub = document.getElementById('requestsBannerSub');
+    if (sub) {
+        sub.textContent = [
+            ...reqsZp.map(r => `${r.employeeName} (ЗП)`),
+            ...reqsAdv.map(r => `${r.employeeName} (Аванс)`)
+        ].join(' · ');
+    }
+
+    if (!btn) return;
 
     btn.onclick = () => {
         if (reqsZp.length === 1 && reqsAdv.length === 0) window.showRequestDetails(reqsZp[0].id);
