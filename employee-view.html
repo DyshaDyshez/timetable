@@ -1328,7 +1328,11 @@
 
                     <div class="sep"></div>
 
-                    <!-- ★ Печатник: количество сделанных макетов (заполняет сотрудник) -->
+                    <!-- ★ Вычеты, надбавки, премии и ретушь от администратора -->
+                    <div id="payrollExtraRows"></div>
+
+                    <!-- ★ Печатник: количество сделанных макетов (заполняет сотрудник).
+                         Показываем после вычета 20%, т.к. ретушь/макеты им не облагаются. -->
                     <div class="row layouts-row" id="layoutsRow" style="display:none;">
                         <span class="lbl">🖨 Сделано макетов</span>
                         <input class="layouts-input" id="layoutsCountInput" type="number" min="0" step="1" inputmode="numeric" placeholder="0" aria-label="Сколько макетов сделано">
@@ -1336,9 +1340,6 @@
                         <span class="dots"></span>
                         <span class="val" id="layoutsAmount" style="color:var(--teal);">0 ₽</span>
                     </div>
-
-                    <!-- ★ Вычеты, надбавки, премии и ретушь от администратора -->
-                    <div id="payrollExtraRows"></div>
 
                     <div class="total-row">
                         <div class="t-label">Финальная<br>сумма</div>
@@ -1622,6 +1623,6 @@
         
         console.log('✅ Firebase инициализирован');
     </script>
-    <script type="module" src="employee-view.js?v=20261211"></script>
+    <script type="module" src="employee-view.js?v=20261211b"></script>
 </body>
 </html>

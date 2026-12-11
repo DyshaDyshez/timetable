@@ -141,11 +141,6 @@ function buildPayrollExtraRowsHtml(payroll, role = '') {
         addRow(`🌟 ${escapeHtml(line.label || 'Надбавка')}`, 'надбавка',
             '+' + Math.round(line.amount).toLocaleString() + ' ₽', green);
     });
-    if (adj.retouchAmount > 0 && !isPrinter) {
-        addRow('🖌 Ретушь',
-            `${adj.retouch.count} макет(ов) × ${adj.retouch.rate.toLocaleString()} ₽`,
-            '+' + Math.round(adj.retouchAmount).toLocaleString() + ' ₽', green);
-    }
 
     // ── Вычеты (красным) ──
     adj.deductions.filter(line => line.amount > 0).forEach(line => {
@@ -161,6 +156,13 @@ function buildPayrollExtraRowsHtml(payroll, role = '') {
     if (payroll.percentDeduction > 0) {
         addRow('💰 Вычет', `${payroll.dedRatePercent}%`,
             '−' + Math.round(payroll.percentDeduction).toLocaleString() + ' ₽', red);
+    }
+
+    // ★ Ретушь показываем после вычета 20% — она им не облагается.
+    if (adj.retouchAmount > 0 && !isPrinter) {
+        addRow('🖌 Ретушь',
+            `${adj.retouch.count} макет(ов) × ${adj.retouch.rate.toLocaleString()} ₽`,
+            '+' + Math.round(adj.retouchAmount).toLocaleString() + ' ₽', green);
     }
 
     return rows.join('');
