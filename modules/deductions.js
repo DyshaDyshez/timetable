@@ -38,6 +38,17 @@ export function hasDeduction(employeeId, settings = null) {
     return getDeductionRate(employeeId, settings) > 0;
 }
 
+/**
+ * База для процентного вычета.
+ * Надбавка за ретушь (макеты) не облагается вычетом 20%,
+ * поэтому из общего начисления она исключается.
+ */
+export function getDeductionBase(gross, retouchAmount = 0) {
+    const total = Number(gross) || 0;
+    const retouch = Number(retouchAmount) || 0;
+    return Math.max(0, total - retouch);
+}
+
 /** Сумма к выплате (net) с учётом вычета */
 export function applyDeduction(gross, employeeId, settings = null) {
     return gross * (1 - getDeductionRate(employeeId, settings));

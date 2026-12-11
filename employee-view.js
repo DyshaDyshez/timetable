@@ -14,7 +14,7 @@
 
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
-import { getDeductionRate } from './modules/deductions.js';
+import { getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261211';
 import { getAdjustmentTotals, normalizeAdjustments, RETOUCH_DEFAULT_RATE } from './modules/adjustments.js';
 import { canReportLayouts, getRoleByKey } from './modules/roles.js';
 
@@ -668,7 +668,10 @@ async function update() {
     const grossTotal = total + adjustmentTotals.additionsTotal;
     const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
     const dedRatePercent = Math.round(dedRate * 10000) / 100;
-    const percentDeduction = dedRate > 0 ? grossTotal * dedRate : 0;
+    // ★ Ретушь (макеты) не облагается вычетом.
+    const percentDeduction = dedRate > 0
+        ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount) * dedRate
+        : 0;
     const netBeforeAdvance = Math.max(0, grossTotal - percentDeduction - adjustmentTotals.deductionsTotal);
 
     // ★ Загружаем активный аванс ДО отрисовки строк и финальной суммы
@@ -1148,7 +1151,9 @@ async function init() {
         const adjustmentTotals = getAdjustmentTotals(currentAdjustments);
         const grossTotal = stats.total + adjustmentTotals.additionsTotal;
         const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
-        const percentDeduction = dedRate > 0 ? grossTotal * dedRate : 0;
+        const percentDeduction = dedRate > 0
+            ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount) * dedRate
+            : 0;
         const netTotal = Math.max(
             0,
             grossTotal - percentDeduction - adjustmentTotals.deductionsTotal
@@ -1265,7 +1270,10 @@ async function openSalaryModal() {
     const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
     const hasDed = dedRate > 0;
     const dedRatePercent = Math.round(dedRate * 10000) / 100;
-    const percentDeduction = hasDed ? grossTotal * dedRate : 0;
+    // ★ Ретушь (макеты) не облагается вычетом.
+    const percentDeduction = hasDed
+        ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount) * dedRate
+        : 0;
     const netBeforeAdvance = Math.max(0, grossTotal - percentDeduction - adjustmentTotals.deductionsTotal);
     const netPay = Math.max(0, netBeforeAdvance - totalAdvances);
 
