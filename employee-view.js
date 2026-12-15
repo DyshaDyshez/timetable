@@ -23,6 +23,15 @@ const { db, doc, getDoc, setDoc, collection, query, where, getDocs, addDoc } = w
 const urlParams = new URLSearchParams(window.location.search);
 const EMPLOYEE_ID = urlParams.get('id');
 
+// ★ Кому кол-во макетов автоматически подставляется из «Аналитики заказов»
+// (Firestore: madeLayouts/<Bitrix ID>). Ключ — ID сотрудника в timetable.
+// Если Bitrix ID неизвестен (null), документ ищется по фамилии сотрудника.
+const MADE_LAYOUTS_BITRIX_IDS = {
+    'YaEeq4w5xFN2xLB3UcrS': '176', // Кашина Е. — Екатерина Кашина
+    'nbBjsOTTSRIO6aBsslAN': '178', // Горбунов А. — Андрей Горбунов
+    'EwPaXhVLfPxrlh99icvi': null   // Кондратьев И. — ищем по фамилии в madeLayouts
+};
+
 if (!EMPLOYEE_ID) {
     document.body.innerHTML = `
         <div style="padding:50px;text-align:center;color:var(--red);">
@@ -42,6 +51,9 @@ let useAdvanceInCalc = false;
 let currentWeekOffset = 0;
 let currentData = null;
 let currentAdjustments = normalizeAdjustments({});
+let currentAdjustmentsRaw = null;
+let currentLayoutsSource = 'manual'; // 'analytics' — цифра подставлена из madeLayouts
+let madeLayoutsDocIdCache; // undefined — ещё не искали, строка — ID документа
 let currentPaidRequest = null;
 let currentPayrollResult = null;
 let employeeName = 'Сотрудник';
@@ -114,12 +126,12 @@ function escapeHtml(value) {
 }
 
 /** Строки расшифровки: надбавки (зелёным) → вычеты (красным) → вычет % */
-function buildPayrollExtraRowsHtml(payroll, role = '') {
+function buildPayrollExtraRowsHtml(payroll, role = '', layoutsReporter = null) {
     const adj = payroll.adjustments;
     const rows = [];
     const green = 'var(--teal)';
     const red = 'var(--red)';
-    const isPrinter = canReportLayouts(role);
+    const isPrinter = layoutsReporter === null ? canReportLayouts(role) : layoutsReporter;
 
     const addRow = (label, qty, value, color) => {
         rows.push(`
@@ -258,11 +270,11 @@ async function loadWeekFromDB(weekKey) {
 async function loadWeekAdjustments(weekKey) {
     try {
         const d = await getDoc(doc(db, 'salaryAdjustments', `${EMPLOYEE_ID}_${weekKey}`));
-        currentAdjustments = d.exists()
-            ? normalizeAdjustments(d.data())
-            : normalizeAdjustments({});
+        currentAdjustmentsRaw = d.exists() ? d.data() : null;
+        currentAdjustments = normalizeAdjustments(currentAdjustmentsRaw || {});
     } catch (e) {
         console.warn('Не удалось загрузить вычеты/надбавки:', e);
+        currentAdjustmentsRaw = null;
         currentAdjustments = normalizeAdjustments({});
     }
 }
@@ -289,6 +301,145 @@ async function loadPaidRequest(weekKey) {
 // ============================================
 // ★ РОЛЬ И МАКЕТЫ (для печатника)
 // ============================================
+
+/** Строка «Сделано макетов» доступна печатникам и сотрудникам из madeLayouts */
+function canEditLayouts() {
+    return canReportLayouts(settings.role)
+        || Object.prototype.hasOwnProperty.call(MADE_LAYOUTS_BITRIX_IDS, EMPLOYEE_ID);
+}
+
+function normNameForMatch(value) {
+    return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+}
+
+async function resolveMadeLayoutsDocId() {
+    if (madeLayoutsDocIdCache) return madeLayoutsDocIdCache;
+    if (!Object.prototype.hasOwnProperty.call(MADE_LAYOUTS_BITRIX_IDS, EMPLOYEE_ID)) {
+        madeLayoutsDocIdCache = null;
+        return null;
+    }
+    const explicitId = MADE_LAYOUTS_BITRIX_IDS[EMPLOYEE_ID];
+    if (explicitId) {
+        madeLayoutsDocIdCache = explicitId;
+        return explicitId;
+    }
+
+    // Bitrix ID ещё не известен — ищем документ в madeLayouts по фамилии
+    try {
+        const surname = normNameForMatch(employeeName).split(' ')[0] || '';
+        if (!surname) return null;
+        const snap = await getDocs(collection(db, 'madeLayouts'));
+        let foundId = null;
+        snap.forEach(d => {
+            if (foundId) return;
+            const docName = normNameForMatch(d.data()?.name);
+            if (docName.split(' ').includes(surname)) foundId = d.id;
+        });
+        if (foundId) {
+            madeLayoutsDocIdCache = foundId;
+            return foundId;
+        }
+    } catch (e) {
+        console.warn('Не удалось найти сотрудника в madeLayouts:', e);
+    }
+    return null;
+}
+
+/** Возвращает число макетов из madeLayouts за неделю (понедельник YYYY-MM-DD) */
+async function loadMadeLayoutsForWeek(mondayStr) {
+    try {
+        const docId = await resolveMadeLayoutsDocId();
+        if (!docId) return null;
+        const snap = await getDoc(doc(db, 'madeLayouts', docId));
+        if (!snap.exists()) return null;
+        const data = snap.data() || {};
+        const weeks = data.weeks && typeof data.weeks === 'object' ? data.weeks : {};
+        const entry = weeks[mondayStr];
+        if (entry === undefined || entry === null) return null;
+        const rawValue = typeof entry === 'object' ? entry.value : entry;
+        const value = Number(rawValue);
+        if (!Number.isFinite(value)) return null;
+        return Math.max(0, Math.floor(value));
+    } catch (e) {
+        console.warn('Не удалось загрузить макеты из аналитики:', e);
+        return null;
+    }
+}
+
+/**
+ * Подставляет кол-во макетов из madeLayouts, если за неделю ещё нет
+ * сохранённого вручную значения. Авто-значение сохраняется в salaryAdjustments
+ * с пометкой source: 'madeLayouts', чтобы админ видел ту же цифру и она
+ * обновлялась при изменении данных в «Аналитике заказов».
+ */
+async function syncMadeLayoutsForWeek(weekKey, mondayStr) {
+    currentLayoutsSource = 'manual';
+    if (!Object.prototype.hasOwnProperty.call(MADE_LAYOUTS_BITRIX_IDS, EMPLOYEE_ID)) return;
+    if (currentPaidRequest) return;
+
+    const autoValue = await loadMadeLayoutsForWeek(mondayStr);
+    if (autoValue === null) return;
+
+    const savedRetouch = currentAdjustmentsRaw?.retouch || null;
+    const hasSavedCount = !!savedRetouch
+        && savedRetouch.count !== undefined && savedRetouch.count !== null && savedRetouch.count !== ''
+        && Number.isFinite(Number(savedRetouch.count));
+    // Авто-значение узнаём по метке source + совпадению count с autoValue:
+    // так даже правка админа в старой версии дашборда не перезатрётся.
+    const isAutoSaved = savedRetouch?.source === 'madeLayouts'
+        && savedRetouch?.autoValue !== undefined
+        && Number(savedRetouch.count) === Number(savedRetouch.autoValue)
+        && currentAdjustmentsRaw?.updatedBy !== 'employee';
+
+    // Значение, введённое вручную (сотрудником или админом), не трогаем
+    if (hasSavedCount && !isAutoSaved) return;
+
+    const rate = Number(savedRetouch?.rate)
+        || Number(currentAdjustments?.retouch?.rate)
+        || RETOUCH_DEFAULT_RATE;
+    const retouch = {
+        enabled: autoValue > 0,
+        rate,
+        count: autoValue,
+        source: 'madeLayouts',
+        autoValue
+    };
+
+    currentAdjustments = normalizeAdjustments({
+        ...(currentAdjustmentsRaw || {}),
+        retouch
+    });
+    currentLayoutsSource = 'analytics';
+
+    const savedCount = hasSavedCount ? Number(savedRetouch.count) : null;
+    if (savedCount === autoValue && isAutoSaved) return;
+    // Нулевую авто-цифру не создаём отдельным документом, если его ещё нет
+    if (autoValue === 0 && !isAutoSaved) return;
+
+    const docRef = doc(db, 'salaryAdjustments', `${EMPLOYEE_ID}_${weekKey}`);
+    try {
+        const updatedAt = new Date().toISOString();
+        await setDoc(docRef, {
+            employeeId: EMPLOYEE_ID,
+            employeeName,
+            weekKey,
+            retouch,
+            updatedAt,
+            updatedBy: 'analytics'
+        }, { merge: true });
+        currentAdjustmentsRaw = {
+            ...(currentAdjustmentsRaw || {}),
+            employeeId: EMPLOYEE_ID,
+            employeeName,
+            weekKey,
+            retouch,
+            updatedAt,
+            updatedBy: 'analytics'
+        };
+    } catch (e) {
+        console.warn('Не удалось сохранить макеты из аналитики:', e);
+    }
+}
 
 function renderRoleChip() {
     const chip = document.getElementById('roleChip');
@@ -319,8 +470,10 @@ function renderLayoutsRow() {
     const row = document.getElementById('layoutsRow');
     if (!row) return;
 
-    if (!canReportLayouts(settings.role)) {
+    if (!canEditLayouts()) {
         row.style.display = 'none';
+        const hint = document.getElementById('layoutsHint');
+        if (hint) hint.style.display = 'none';
         return;
     }
 
@@ -328,22 +481,30 @@ function renderLayoutsRow() {
 
     const input = document.getElementById('layoutsCountInput');
     const rateEl = document.getElementById('layoutsRate');
+    const hint = document.getElementById('layoutsHint');
     const count = Number(currentAdjustments?.retouch?.count) || 0;
     const rate = layoutsRate();
     const isPaid = !!currentPaidRequest;
+    const isAuto = currentLayoutsSource === 'analytics' && !isPaid;
 
     if (rateEl) rateEl.textContent = `× ${rate.toLocaleString()} ₽${isPaid ? ' · оплачено' : ''}`;
+    if (hint) {
+        hint.style.display = isAuto ? '' : 'none';
+        if (isAuto) hint.textContent = '🤖 Количество подставлено из «Аналитики заказов» — можно изменить вручную';
+    }
     if (input) {
         if (document.activeElement !== input) input.value = count;
         input.disabled = isPaid;
-        input.title = isPaid ? 'Неделя уже оплачена — изменение недоступно' : '';
+        input.title = isPaid
+            ? 'Неделя уже оплачена — изменение недоступно'
+            : (isAuto ? 'Значение из «Аналитики заказов». Можно изменить вручную.' : '');
     }
 
     updateLayoutsAmountPreview();
 }
 
 async function saveLayoutsCount() {
-    if (!canReportLayouts(settings.role)) return;
+    if (!canEditLayouts()) return;
     if (currentPaidRequest) {
         showToast('🔒 Неделя уже оплачена — изменить нельзя');
         return;
@@ -367,24 +528,37 @@ async function saveLayoutsCount() {
         const rate = Number(existingRetouch.rate)
             || Number(currentAdjustments?.retouch?.rate)
             || RETOUCH_DEFAULT_RATE;
+        const retouch = {
+            enabled: count > 0,
+            rate,
+            count,
+            source: 'manual'
+        };
+        const updatedAt = new Date().toISOString();
 
         await setDoc(docRef, {
             employeeId: EMPLOYEE_ID,
             employeeName,
             weekKey,
-            retouch: {
-                enabled: count > 0,
-                rate,
-                count
-            },
-            updatedAt: new Date().toISOString(),
+            retouch,
+            updatedAt,
             updatedBy: 'employee'
         }, { merge: true });
 
         currentAdjustments = normalizeAdjustments({
             ...existing,
-            retouch: { enabled: count > 0, rate, count }
+            retouch
         });
+        currentAdjustmentsRaw = {
+            ...existing,
+            employeeId: EMPLOYEE_ID,
+            employeeName,
+            weekKey,
+            retouch,
+            updatedAt,
+            updatedBy: 'employee'
+        };
+        currentLayoutsSource = 'manual';
 
         await update();
         showToast('✅ Количество макетов сохранено');
@@ -726,7 +900,7 @@ async function update() {
             advance: appliedAdvance,
             percentDeduction,
             dedRatePercent
-        }, settings.role);
+        }, settings.role, canEditLayouts());
     }
 
     // ★ Печатник: строка «Сделано макетов» с возможностью редактирования
@@ -1103,12 +1277,14 @@ async function saveDayStatus(employeeId, weekKey, dayIndex, status) {
 async function refreshWeek() {
     const dates = getWeekDatesUTC(currentWeekOffset);
     const weekKey = getWeekKeyUTC(dates[0]);
+    const mondayStr = getUTCDateStr(dates[0]);
     updateWeekLabel(dates);
     currentData = await getWeekData(weekKey, dates);
     await Promise.all([
         loadWeekAdjustments(weekKey),
         loadPaidRequest(weekKey)
     ]);
+    await syncMadeLayoutsForWeek(weekKey, mondayStr);
     await update();
     await checkExistingRequest();
 }

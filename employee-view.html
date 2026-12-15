@@ -1159,6 +1159,13 @@
 /* ★ Печатник: строка «Сделано макетов» */
 .layouts-row .lbl { white-space: nowrap; }
 
+.layouts-hint {
+    margin: -2px 0 12px;
+    font-size: 0.7rem;
+    line-height: 1.35;
+    color: var(--mut);
+}
+
 .layouts-input {
     width: 76px;
     padding: 4px 8px;
@@ -1340,6 +1347,7 @@
                         <span class="dots"></span>
                         <span class="val" id="layoutsAmount" style="color:var(--teal);">0 ₽</span>
                     </div>
+                    <div class="layouts-hint" id="layoutsHint" style="display:none;"></div>
 
                     <div class="total-row">
                         <div class="t-label">Финальная<br>сумма</div>
@@ -1623,6 +1631,6 @@
         
         console.log('✅ Firebase инициализирован');
     </script>
-    <script type="module" src="employee-view.js?v=20261211b"></script>
+    <script type="module" src="employee-view.js?v=20261215"></script>
 </body>
 </html>

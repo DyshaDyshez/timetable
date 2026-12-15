@@ -1687,7 +1687,7 @@ window.showEmployeeSettings = function(employeeId) {
                     weekKey,
                     deductions: adjustmentData.deductions,
                     bonuses: adjustmentData.bonuses,
-                    retouch: adjustmentData.retouch,
+                    retouch: { ...adjustmentData.retouch, source: 'manual' },
                     updatedAt: new Date().toISOString()
                 }, { merge: true });
             } else {
@@ -3113,7 +3113,7 @@ window.showRequestDetails = function(requestId) {
                     weekKey: request.weekKey,
                     deductions: adjustmentPayload.deductions,
                     bonuses: adjustmentPayload.bonuses,
-                    retouch: adjustmentPayload.retouch,
+                    retouch: { ...adjustmentPayload.retouch, source: 'manual' },
                     updatedAt: new Date().toISOString()
                 }, { merge: true });
             } else {
