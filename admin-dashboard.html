@@ -1006,6 +1006,13 @@
                 max-width: 90px;
             }
             .schedule-day { min-height: 36px; font-size: .78rem; }
+
+            .modal-overlay { padding: 8px; }
+            .modal-box { padding: 18px 14px; max-height: 94vh; border-radius: 14px; }
+            .adj-line { flex-wrap: wrap; row-gap: 6px; }
+            .adj-line .adj-label { flex: 1 1 100%; }
+            .adj-line .adj-amount { flex: 1 1 auto; width: auto; min-width: 0; }
+            .self-employment-btn { font-size: .8rem; min-height: 50px; }
         }
 
                 .history-btn {
@@ -1434,6 +1441,114 @@
     .emp-att-tile .d-hours { font-size: 1rem; }
 }
 
+/* ============================================ */
+/* ★ СТРОКИ НАДБАВОК / ВЫЧЕТОВ В МОДАЛКАХ */
+/* ============================================ */
+.adj-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+.adj-line .adj-label {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg2);
+    color: var(--txt);
+    font-size: .8rem;
+    font-family: var(--body);
+}
+.adj-line .adj-amount {
+    width: 92px;
+    padding: 7px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg2);
+    color: var(--txt);
+    text-align: right;
+    font-family: var(--mono);
+    font-size: .8rem;
+}
+.adj-line .adj-currency {
+    font-size: .75rem;
+    color: var(--mut);
+}
+.adj-line .adj-remove {
+    background: rgba(229,72,77,.15);
+    color: var(--red);
+    border: 1px solid rgba(229,72,77,.3);
+    border-radius: 6px;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    cursor: pointer;
+    font-weight: bold;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+}
+.adj-line .adj-label:focus,
+.adj-line .adj-amount:focus {
+    outline: 2px solid var(--amber);
+    outline-offset: 0;
+}
+.adj-line.self-employed .adj-label,
+.adj-line.self-employed .adj-amount {
+    border-color: var(--teal);
+    background: rgba(62,207,168,.08);
+    font-weight: 700;
+    cursor: default;
+}
+.adj-line.self-employed .adj-label {
+    color: var(--teal);
+    letter-spacing: .02em;
+}
+.adj-line.self-employed .adj-label:focus,
+.adj-line.self-employed .adj-amount:focus {
+    outline: none;
+}
+
+/* ★ Кнопка «6% САМОЗАНЯТОСТЬ» в модалке оплаты ЗП */
+.self-employment-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 48px;
+    margin-top: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1.5px dashed var(--amber);
+    background: rgba(255,181,46,.08);
+    color: var(--amber);
+    font-family: var(--body);
+    font-size: .85rem;
+    font-weight: 800;
+    letter-spacing: .03em;
+    cursor: pointer;
+    transition: background .2s, border-color .2s, color .2s, transform .1s, box-shadow .2s;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+}
+.self-employment-btn:hover { background: rgba(255,181,46,.16); }
+.self-employment-btn:active { transform: scale(.985); }
+.self-employment-btn:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.self-employment-btn .se-icon { font-size: 1rem; line-height: 1; }
+.self-employment-btn.active {
+    border-style: solid;
+    border-color: var(--teal);
+    background: rgba(62,207,168,.16);
+    color: var(--teal);
+    box-shadow: 0 0 0 1px rgba(62,207,168,.25) inset;
+}
+.self-employment-btn.active:hover { background: rgba(62,207,168,.24); }
+.self-employment-btn.active:focus-visible { outline-color: var(--teal); }
 
         
     </style>

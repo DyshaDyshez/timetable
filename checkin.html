@@ -2,12 +2,14 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Отметка</title>
     <link rel="stylesheet" href="style.css">
     <style>
+        * { box-sizing: border-box; }
         body {
             min-height: 100vh;
+            min-height: 100dvh;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -17,6 +19,8 @@
             font-family: var(--body);
             margin: 0;
             padding: 20px;
+            padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+            -webkit-tap-highlight-color: transparent;
         }
         .container { max-width: 420px; width: 100%; }
         .card {
@@ -27,13 +31,25 @@
             text-align: center;
             box-shadow: 0 20px 60px rgba(0,0,0,0.5);
         }
-        .name { font-size: 1.8rem; font-weight: bold; color: var(--amber2); margin-bottom: 4px; }
-        .id-label { font-size: .7rem; color: var(--mut); font-family: var(--mono); margin-bottom: 16px; }
-        .status { font-size: 1.6rem; margin: 16px 0 8px; font-weight: bold; transition: color .3s; }
+        .name { font-size: 1.8rem; font-weight: bold; color: var(--amber2); margin-bottom: 4px; line-height: 1.15; }
+        .id-label { font-size: .7rem; color: var(--mut); font-family: var(--mono); margin-bottom: 12px; }
+        .status {
+            font-size: 1.2rem;
+            margin: 12px 0 6px;
+            font-weight: bold;
+            transition: color .3s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            line-height: 1.25;
+        }
         .status.success { color: #3ecfa8; }
         .status.error { color: #e5484d; }
         .status.loading { color: var(--amber); }
-        .time { font-family: var(--mono); font-size: 1.1rem; color: var(--mut); }
+        .status.idle { color: var(--amber2); }
+        .time { font-family: var(--mono); font-size: 1.05rem; color: var(--mut); min-height: 1.2em; }
         .pin-input { margin: 20px 0 12px; }
         .pin-input input {
             width: 100%; padding: 14px; border-radius: 12px;
@@ -47,36 +63,160 @@
         .btn-confirm {
             background: var(--amber); color: #241d10; border: none;
             padding: 14px 30px; border-radius: 12px; font-weight: bold;
-            font-size: 1rem; cursor: pointer; transition: .2s;
-            width: 100%; margin-top: 8px;
+            font-size: 1.05rem; cursor: pointer; transition: .2s;
+            width: 100%; margin-top: 8px; min-height: 54px;
+            touch-action: manipulation;
         }
         .btn-confirm:hover { filter: brightness(1.1); }
-        .btn-confirm:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-confirm:active { transform: scale(.985); }
+        .btn-confirm:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
         .close-btn {
             margin-top: 16px; background: rgba(255,255,255,.05);
             color: var(--mut); border: 1px solid var(--line);
-            padding: 10px 24px; border-radius: 12px; font-size: .9rem;
+            padding: 12px 24px; border-radius: 12px; font-size: .9rem;
             cursor: pointer; transition: .2s; display: none;
+            min-height: 44px; touch-action: manipulation;
         }
         .close-btn.show { display: inline-block; }
         .close-btn:hover { border-color: var(--mut); color: var(--txt); }
-        .sub { font-size: .8rem; color: var(--mut); margin-top: 12px; min-height: 40px; }
+        .sub { font-size: .82rem; color: var(--mut); margin-top: 8px; min-height: 20px; line-height: 1.4; }
         #pinError { color: var(--red); font-size: .8rem; min-height: 20px; margin-top: 6px; }
-        .status-icon { font-size: 2rem; display: block; margin-bottom: 4px; }
+        .status-icon { font-size: 1.5rem; display: inline-block; line-height: 1; }
+
+        /* ★ ДВЕ КНОПКИ: «ПРИШЁЛ» И «УШЁЛ» */
+        .action-buttons {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 18px;
+        }
+        .action-btn {
+            display: flex;
+            width: 100%;
+            min-height: 68px;
+            padding: 14px 10px;
+            border: none;
+            border-radius: 16px;
+            font-family: var(--body);
+            font-size: 1.25rem;
+            font-weight: 800;
+            letter-spacing: .02em;
+            cursor: pointer;
+            transition: transform .12s, filter .2s, opacity .2s, box-shadow .2s;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            white-space: nowrap;
+        }
+        .action-btn .btn-icon { font-size: 1.5rem; line-height: 1; }
+        .action-btn.btn-in {
+            background: linear-gradient(180deg, #47d8b1, #2fb894);
+            color: #06231b;
+            box-shadow: 0 10px 28px rgba(62,207,168,.28);
+        }
+        .action-btn.btn-out {
+            background: linear-gradient(180deg, #f06064, #d93d43);
+            color: #fff;
+            box-shadow: 0 10px 28px rgba(229,72,77,.28);
+        }
+        .action-btn:hover:not(:disabled) { filter: brightness(1.06); }
+        .action-btn:active:not(:disabled) { transform: scale(.98); }
+        .action-btn:focus-visible { outline: 2px solid var(--amber2); outline-offset: 3px; }
+        /* Пока идёт загрузка/отправка — обе кнопки временно недоступны */
+        .action-btn:disabled { opacity: .45; cursor: not-allowed; transform: none; filter: grayscale(.25); box-shadow: none; }
+        /* Идёт отправка выбранного действия */
+        .action-btn.is-busy:disabled { opacity: .75; cursor: wait; filter: none; }
+        .action-error { color: var(--red); font-size: .8rem; min-height: 18px; margin-top: 8px; line-height: 1.35; }
+
+        /* ★ Уведомление о повторной отметке */
+        .confirm-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+            background: rgba(0,0,0,.66);
+            backdrop-filter: blur(3px);
+            animation: confirm-fade .18s ease-out;
+        }
+        .confirm-overlay[hidden] { display: none; }
+        .confirm-box {
+            width: 100%;
+            max-width: 360px;
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 20px;
+            padding: 22px 18px 18px;
+            text-align: center;
+            box-shadow: 0 20px 60px rgba(0,0,0,.55);
+            animation: confirm-pop .2s ease-out;
+        }
+        .confirm-icon { font-size: 2.2rem; line-height: 1; margin-bottom: 8px; }
+        .confirm-title { font-size: 1.15rem; font-weight: 800; color: var(--amber2); line-height: 1.25; margin-bottom: 6px; }
+        .confirm-text { font-size: .88rem; color: var(--mut); line-height: 1.45; }
+        .confirm-text b { color: var(--txt); font-family: var(--mono); }
+        .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+        .confirm-btn {
+            min-height: 52px;
+            padding: 12px 10px;
+            border-radius: 12px;
+            font-family: var(--body);
+            font-size: .92rem;
+            font-weight: 800;
+            cursor: pointer;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+            transition: filter .2s, transform .12s;
+        }
+        .confirm-btn:active { transform: scale(.98); }
+        .confirm-btn:focus-visible { outline: 2px solid var(--amber2); outline-offset: 2px; }
+        .confirm-btn.confirm-yes { border: none; background: var(--amber); color: #241d10; }
+        .confirm-btn.confirm-yes:hover { filter: brightness(1.08); }
+        .confirm-btn.confirm-no { border: 1px solid var(--line); background: rgba(255,255,255,.05); color: var(--txt); }
+        .confirm-btn.confirm-no:hover { border-color: var(--mut); }
+        @keyframes confirm-fade { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes confirm-pop { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: scale(1); } }
         .debug-info {
             font-size: .6rem; color: var(--mut); margin-top: 16px;
             padding: 8px; border-top: 1px solid var(--line);
             opacity: 0.5; word-break: break-all;
         }
         .history-list {
-            font-size: .65rem; color: var(--mut); margin-top: 8px;
-            padding: 6px 10px; background: rgba(255,255,255,.03);
-            border-radius: 6px; border: 1px solid var(--line);
-            min-height: 24px; text-align: left;
+            font-size: .75rem; color: var(--mut); margin-top: 8px;
+            padding: 8px 10px; background: rgba(255,255,255,.03);
+            border-radius: 8px; border: 1px solid var(--line);
+            min-height: 30px; text-align: center;
+            line-height: 1.7; overflow-wrap: anywhere;
         }
-        .history-list .entry { display: inline-block; margin: 0 4px; }
+        .history-list .entry { display: inline-block; margin: 0 2px; }
         .history-list .entry.in { color: var(--teal); }
         .history-list .entry.out { color: var(--red); }
+
+        @media (max-width: 420px) {
+            body { padding: 12px; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+            .card { padding: 24px 16px; border-radius: 20px; }
+            .name { font-size: 1.55rem; }
+            .status { font-size: 1.1rem; }
+            .action-buttons { gap: 8px; margin-top: 14px; }
+            .action-btn { min-height: 66px; font-size: 1.15rem; padding: 12px 8px; border-radius: 14px; }
+            .action-btn .btn-icon { font-size: 1.4rem; }
+            .confirm-box { padding: 20px 14px 14px; border-radius: 18px; }
+            .confirm-btn { min-height: 54px; font-size: .95rem; }
+            .pin-input input { font-size: 1.6rem; max-width: 220px; }
+        }
+        @media (max-width: 350px) {
+            .action-buttons { gap: 6px; }
+            .action-btn { font-size: 1rem; padding: 10px 6px; gap: 5px; }
+            .action-btn .btn-icon { font-size: 1.2rem; }
+            .confirm-actions { grid-template-columns: 1fr; gap: 8px; }
+            .confirm-btn { min-height: 48px; }
+        }
 
         /* ФИНАЛЬНЫЙ ЭКРАН (после отметки) */
         .final-screen {
@@ -149,8 +289,30 @@
                 <div class="time" id="timeText">--:--</div>
                 <div class="sub" id="subText"></div>
                 <div class="history-list" id="historyList"></div>
+                <div class="action-buttons" id="attendanceActions" role="group" aria-label="Отметка прихода и ухода">
+                    <button class="action-btn btn-in" id="btnCheckIn" type="button" aria-label="Отметить приход" disabled>
+                        <span class="btn-icon" aria-hidden="true">✅</span><span>Пришёл</span>
+                    </button>
+                    <button class="action-btn btn-out" id="btnCheckOut" type="button" aria-label="Отметить уход" disabled>
+                        <span class="btn-icon" aria-hidden="true">🚪</span><span>Ушёл</span>
+                    </button>
+                </div>
+                <div class="action-error" id="actionError" role="alert"></div>
                 <button class="close-btn" id="closeBtn">✕ Закрыть сейчас</button>
                 <div class="debug-info" id="debugInfo"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ★ Уведомление при повторной отметке -->
+    <div class="confirm-overlay" id="repeatDialog" role="dialog" aria-modal="true" aria-labelledby="repeatDialogTitle" aria-describedby="repeatDialogText" hidden>
+        <div class="confirm-box">
+            <div class="confirm-icon" id="repeatDialogIcon" aria-hidden="true">✅</div>
+            <div class="confirm-title" id="repeatDialogTitle">Вы уже отметили приход</div>
+            <div class="confirm-text" id="repeatDialogText"></div>
+            <div class="confirm-actions">
+                <button type="button" class="confirm-btn confirm-yes" id="repeatConfirmBtn">Да, повторить</button>
+                <button type="button" class="confirm-btn confirm-no" id="repeatCancelBtn">Отмена</button>
             </div>
         </div>
     </div>
@@ -182,9 +344,20 @@
         const historyList = document.getElementById('historyList');
         const closeBtn = document.getElementById('closeBtn');
         const debugInfo = document.getElementById('debugInfo');
+        const btnCheckIn = document.getElementById('btnCheckIn');
+        const btnCheckOut = document.getElementById('btnCheckOut');
+        const actionError = document.getElementById('actionError');
+        const repeatDialog = document.getElementById('repeatDialog');
+        const repeatDialogIcon = document.getElementById('repeatDialogIcon');
+        const repeatDialogTitle = document.getElementById('repeatDialogTitle');
+        const repeatDialogText = document.getElementById('repeatDialogText');
+        const repeatConfirmBtn = document.getElementById('repeatConfirmBtn');
+        const repeatCancelBtn = document.getElementById('repeatCancelBtn');
 
         let currentEmployeeId = null;
         let currentEmployeeName = '';
+        let currentLogs = [];
+        let pendingRepeatType = null; // 'in' | 'out' — тип повторной отметки, ждущей подтверждения
 
         // ★ Cooldown отметок: повторная отметка для сотрудника в течение
         // 60 секунд после предыдущей игнорируется (защита от дублей/спама).
@@ -197,40 +370,6 @@
             if (!last) return false;
             return (Date.now() - last) < ATTENDANCE_COOLDOWN_MS;
         }
-
-        // ★ Защита от «отметок из страницы, которая лежала в фоне».
-        // Если вкладка была загружена до того, как стала видимой (например,
-        // браузер открыл её в фоне при сканировании, а показал позже) — мы
-        // считаем отметку «старой» и не отправляем запрос в Firestore.
-        const STALE_PAGE_THRESHOLD_MS = 60 * 1000;
-        let isStalePage = false;
-
-        function initStalePageGuard() {
-            const nav = performance.getEntriesByType('navigation')[0];
-            const pageLoadTime = nav ? (nav.responseEnd || performance.now()) : performance.now();
-
-            const evaluateStaleness = () => {
-                const now = performance.now();
-                // Если вкладка стала видимой значительно позже, чем была загружена,
-                // — это признак фонового открытия: считаем страницу «старой».
-                if (now - pageLoadTime > STALE_PAGE_THRESHOLD_MS) {
-                    isStalePage = true;
-                }
-            };
-
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') {
-                    evaluateStaleness();
-                }
-            });
-
-            // Если страница открыта и сразу видима — просто проверяем сразу.
-            if (document.visibilityState === 'visible') {
-                evaluateStaleness();
-            }
-        }
-
-        initStalePageGuard();
 
         const savedId = localStorage.getItem('selectedEmployeeId');
         if (savedId) {
@@ -283,7 +422,9 @@
             mainMode.style.display = 'block';
             employeeNameEl.textContent = currentEmployeeName;
             employeeIdLabel.textContent = `ID: ${employeeId.substring(0, 8)}...`;
-            performAttendance(employeeId);
+            // ★ Автоматической отметки при открытии страницы больше нет:
+            // загружаем сегодняшние отметки и показываем кнопки «Пришёл» и «Ушёл».
+            loadTodayAttendance(employeeId);
         }
 
         function getWeekKey(date) {
@@ -296,7 +437,7 @@
         }
 
         function setStatus(type, message, timeStr) {
-            statusText.classList.remove('success', 'error', 'loading');
+            statusText.classList.remove('success', 'error', 'loading', 'idle');
             if (type === 'in') {
                 statusText.classList.add('success');
                 statusIcon.textContent = '✅';
@@ -305,6 +446,10 @@
                 statusText.classList.add('error');
                 statusIcon.textContent = '🚪';
                 statusLabel.textContent = message || 'Ушёл';
+            } else if (type === 'idle') {
+                statusText.classList.add('idle');
+                statusIcon.textContent = '🕒';
+                statusLabel.textContent = message || 'Ожидание';
             } else if (type === 'loading') {
                 statusText.classList.add('loading');
                 statusIcon.textContent = '⏳';
@@ -379,37 +524,58 @@
         // Один запрос отметки одновременно не должен давать дубль
         let attendanceInFlight = false;
 
-        async function performAttendance(employeeId) {
-            // ★ Если уже идёт отметка — повторная отметка отклоняем.
-            if (attendanceInFlight) {
-                console.log(`⏸️ Cooldown: отметка для ${employeeId} отклонена (уже идёт предыдущая).`);
+        // ★ Две кнопки всегда на экране: «Пришёл» и «Ушёл» — сотрудник сам выбирает нужную.
+        // Обе активны, пока идёт загрузка или отправка они временно заблокированы.
+        function setActionButtonsState({ busy = false, busyType = null, enabled = true } = {}) {
+            const setBtn = (btn, type) => {
+                if (!btn) return;
+                const isBusy = busy && busyType === type;
+                btn.disabled = busy || !enabled;
+                btn.classList.toggle('is-busy', isBusy);
+                btn.innerHTML = isBusy
+                    ? '<span class="btn-icon" aria-hidden="true">⏳</span><span>Отправка...</span>'
+                    : (type === 'in'
+                        ? '<span class="btn-icon" aria-hidden="true">✅</span><span>Пришёл</span>'
+                        : '<span class="btn-icon" aria-hidden="true">🚪</span><span>Ушёл</span>');
+            };
+            setBtn(btnCheckIn, 'in');
+            setBtn(btnCheckOut, 'out');
+        }
+
+        function updateAttendanceState(logs) {
+            actionError.textContent = '';
+            if (!logs || logs.length === 0) {
+                setStatus('idle', 'Вы ещё не отметились сегодня');
+                timeText.textContent = '';
+                subText.textContent = 'Нажмите «Пришёл», когда начнёте работу, или «Ушёл», когда закончите.';
+                setActionButtonsState({ enabled: true });
                 return;
             }
 
-            // ★ Если страница была открыта давно (например, браузер загрузил
-            // её в фоне, а показал позже) — не отправляем запрос на отметку.
-            if (isStalePage) {
-                console.log('⏸️ Отметка отклонена: страница была загружена давно (фон) и стала видимой позже.');
-                setStatus('error', 'Страница была открыта давно — отметка отклонена.');
-                subText.textContent = 'Не отправляем отметку из «старой» загрузки.';
-                debugInfo.textContent = '⏸️ Страница была в фоне — отметка не отправлена.';
-                return;
+            const last = logs[logs.length - 1];
+            const lastTime = new Date(last.timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
+            if (last.type === 'in') {
+                setStatus('in', 'Вы на смене', lastTime);
+                subText.textContent = `Приход отмечен в ${lastTime}. Когда закончите работу, нажмите «Ушёл».`;
+            } else {
+                setStatus('idle', 'Вы не на смене', lastTime);
+                subText.textContent = `Уход отмечен в ${lastTime}. Если снова пришли — нажмите «Пришёл».`;
             }
+            setActionButtonsState({ enabled: true });
+        }
 
-            // ★ Cooldown: повторная отметка в течение 60 секунд игнорируется.
-            if (attendanceCooldownActive(employeeId)) {
-                console.log(`⏸️ Cooldown: повторная отметка для ${employeeId} отклонена (< ${ATTENDANCE_COOLDOWN_MS} мс от предыдущей).`);
-                setStatus('error', 'Отметка отклонена: повторная отметка в течение 60 секунд.');
-                subText.textContent = 'Повторная отметка игнорируется.';
-                debugInfo.textContent = `⏸️ Cooldown: повтор отметки отклонён (< ${ATTENDANCE_COOLDOWN_MS} мс).`;
-                return;
-            }
-
-            setStatus('loading', 'Загрузка...');
-            debugInfo.textContent = '⏳ Проверка...';
-            historyList.innerHTML = '';
-
+        async function loadTodayAttendance(employeeId) {
+            if (attendanceInFlight) return;
             attendanceInFlight = true;
+            setActionButtonsState({ enabled: false });
+            actionError.textContent = '';
+            setStatus('loading', 'Загрузка...');
+            timeText.textContent = '';
+            subText.textContent = '';
+            historyList.innerHTML = '';
+            debugInfo.textContent = '⏳ Проверка...';
+            closeBtn.classList.remove('show');
 
             try {
                 const today = new Date();
@@ -425,20 +591,74 @@
                 snapshot.forEach(doc => logs.push({ id: doc.id, ...doc.data() }));
                 logs.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
+                currentLogs = logs;
                 renderHistory(logs);
+                updateAttendanceState(logs);
+                debugInfo.textContent = `📋 Отметок за сегодня: ${logs.length}`;
+            } catch (error) {
+                console.error('Ошибка загрузки отметок:', error);
+                setStatus('error', 'Ошибка загрузки');
+                subText.textContent = 'Проверьте соединение с интернетом и обновите страницу.';
+                actionError.textContent = '❌ ' + (error?.message || 'Не удалось загрузить отметки');
+                debugInfo.textContent = '❌ ' + (error?.message || error);
+                closeBtn.classList.add('show');
+            } finally {
+                attendanceInFlight = false;
+            }
+        }
 
-                // ===== ОПРЕДЕЛЯЕМ ТИП ОТМЕТКИ =====
-                let type;
+        // ★ Уведомление, если сотрудник пытается повторить уже сделанную отметку
+        function openRepeatDialog(type, lastTimestamp) {
+            const isIn = type === 'in';
+            const timeStr = new Date(lastTimestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+            pendingRepeatType = type;
+            repeatDialogIcon.textContent = isIn ? '✅' : '🚪';
+            repeatDialogTitle.textContent = isIn ? 'Вы уже отметили приход' : 'Вы уже отметили уход';
+            repeatDialogText.innerHTML = isIn
+                ? `Приход уже отмечен в <b>${timeStr}</b>.<br>Хотите повторить отметку?`
+                : `Уход уже отмечен в <b>${timeStr}</b>.<br>Хотите повторить отметку?`;
+            repeatDialog.hidden = false;
+            // Фокус на «Отмена» — чтобы случайное нажатие не создало дубль
+            repeatCancelBtn.focus();
+        }
+
+        function closeRepeatDialog() {
+            pendingRepeatType = null;
+            repeatDialog.hidden = true;
+        }
+
+        function handleActionClick(type) {
+            if (!currentEmployeeId || attendanceInFlight) return;
+            const last = currentLogs.length ? currentLogs[currentLogs.length - 1] : null;
+            // Если такая отметка уже была последней за сегодня — спрашиваем подтверждение
+            if (last && last.type === type) {
+                openRepeatDialog(type, last.timestamp);
+                return;
+            }
+            recordAttendance(type);
+        }
+
+        async function recordAttendance(type) {
+            if (!currentEmployeeId || attendanceInFlight) return;
+            if (type !== 'in' && type !== 'out') return;
+            const employeeId = currentEmployeeId;
+
+            // ★ Cooldown: повторная отметка в течение 60 секунд игнорируется.
+            if (attendanceCooldownActive(employeeId)) {
+                console.log(`⏸️ Cooldown: повторная отметка для ${employeeId} отклонена (< ${ATTENDANCE_COOLDOWN_MS} мс от предыдущей).`);
+                actionError.textContent = '⏸ Подождите минуту: повторная отметка пока невозможна.';
+                debugInfo.textContent = `⏸️ Cooldown: повтор отметки отклонён (< ${ATTENDANCE_COOLDOWN_MS} мс).`;
+                return;
+            }
+
+            attendanceInFlight = true;
+            actionError.textContent = '';
+            setActionButtonsState({ busy: true, busyType: type });
+            setStatus('loading', 'Сохранение отметки...');
+            debugInfo.textContent = '⏳ Отправка...';
+
+            try {
                 const now = new Date();
-
-                if (logs.length === 0) {
-                    type = 'in';
-                } else {
-                    const last = logs[logs.length - 1];
-                    if (last.type === 'in') type = 'out';
-                    else type = 'in';
-                }
-
                 const dateStr = now.toISOString().slice(0, 10);
                 const weekKey = getWeekKey(now);
                 const timestamp = now.toISOString();
@@ -458,7 +678,8 @@
                 setStatus(type, label, timeStr);
                 subText.innerHTML = `✅ Отметка сохранена.<br><small style="opacity:.7;">Страница закроется через 1 сек...</small>`;
 
-                const updatedLogs = [...logs, { type, timestamp }];
+                const updatedLogs = [...currentLogs, { type, timestamp }];
+                currentLogs = updatedLogs;
                 renderHistory(updatedLogs);
 
                 debugInfo.textContent = `📝 ${type} | ${dateStr} | ${weekKey} | ID: ${docRef.id}`;
@@ -467,14 +688,15 @@
 
                 // ★★ Показываем финальный экран и пытаемся закрыть/очистить
                 showFinalScreenAndClose(type, timeStr);
-
             } catch (error) {
                 console.error('Ошибка:', error);
-                setStatus('error', 'Ошибка: ' + error.message);
+                setStatus('error', 'Ошибка: ' + (error?.message || 'не удалось сохранить'));
+                actionError.textContent = '❌ Не удалось сохранить отметку. Попробуйте ещё раз.';
                 closeBtn.classList.add('show');
-                subText.textContent = 'Попробуйте ещё раз.';
-                debugInfo.textContent = '❌ ' + error.message;
-                // При ошибке НЕ закрываем — сотрудник должен видеть проблему
+                subText.textContent = 'Проверьте соединение и попробуйте ещё раз.';
+                debugInfo.textContent = '❌ ' + (error?.message || error);
+                // При ошибке возвращаем кнопки в рабочее состояние, чтобы можно было повторить
+                setActionButtonsState({ enabled: true });
             } finally {
                 attendanceInFlight = false;
             }
@@ -517,6 +739,24 @@
 
         pinInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') pinConfirmBtn.click();
+        });
+
+        // ★ Кнопки «Пришёл» и «Ушёл» доступны обе; повторная отметка — через уведомление
+        btnCheckIn.addEventListener('click', () => handleActionClick('in'));
+        btnCheckOut.addEventListener('click', () => handleActionClick('out'));
+
+        // ★ Уведомление о повторной отметке: «Да, повторить» / «Отмена»
+        repeatConfirmBtn.addEventListener('click', () => {
+            const type = pendingRepeatType;
+            closeRepeatDialog();
+            if (type) recordAttendance(type);
+        });
+        repeatCancelBtn.addEventListener('click', closeRepeatDialog);
+        repeatDialog.addEventListener('click', (e) => {
+            if (e.target === repeatDialog) closeRepeatDialog();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !repeatDialog.hidden) closeRepeatDialog();
         });
 
         // Кнопка «Закрыть сейчас» — если нужно закрыть вручную (для отладки)

@@ -1263,22 +1263,38 @@ function escapeHtml(value) {
         .replace(/'/g, '&#039;');
 }
 
-function adjustmentLineHtml(kind, line) {
-    return `<div class="adj-line" data-kind="${kind}" style="display:flex; align-items:center; gap:6px; margin-bottom:6px;">
-        <input type="text" class="adj-label" value="${escapeHtml(line.label || '')}" placeholder="За что" style="flex:1; min-width:0; padding:7px 9px; border-radius:6px; border:1px solid var(--line); background:var(--bg2); color:var(--txt); font-size:.8rem;">
-        <input type="number" class="adj-amount" value="${line.amount > 0 ? line.amount : ''}" placeholder="0" min="0" step="50" style="width:92px; padding:7px 9px; border-radius:6px; border:1px solid var(--line); background:var(--bg2); color:var(--txt); text-align:right; font-family:var(--mono); font-size:.8rem;">
-        <span style="font-size:.75rem; color:var(--mut);">₽</span>
-        <button type="button" onclick="this.closest('.adj-line').remove()" title="Удалить строку" style="background:rgba(229,72,77,.15); color:var(--red); border:1px solid rgba(229,72,77,.3); border-radius:6px; width:30px; height:30px; cursor:pointer; font-weight:bold;">✕</button>
+// ★ Надбавка «6% САМОЗАНЯТОСТЬ» (кнопка в модалке оплаты ЗП)
+const SELF_EMPLOYMENT_RATE = 0.06;
+const SELF_EMPLOYMENT_LABEL = '6% САМОЗАНЯТОСТЬ';
+
+function normalizeBonusLabel(label) {
+    return String(label || '').replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+function isSelfEmploymentBonus(line) {
+    return normalizeBonusLabel(line?.label) === SELF_EMPLOYMENT_LABEL;
+}
+
+function adjustmentLineHtml(kind, line, options = {}) {
+    const selfEmployment = options.selfEmployment === true;
+    const amount = Number(line?.amount) > 0 ? line.amount : '';
+    return `<div class="adj-line${selfEmployment ? ' self-employed' : ''}" data-kind="${kind}"${selfEmployment ? ' data-self-employment="1"' : ''}>
+        <input type="text" class="adj-label" value="${escapeHtml(line?.label || '')}" placeholder="За что"${selfEmployment ? ' readonly' : ''} autocomplete="off">
+        <input type="number" class="adj-amount" value="${amount}" placeholder="0" min="0" step="50"${selfEmployment ? ' readonly' : ''} inputmode="decimal">
+        <span class="adj-currency">₽</span>
+        <button type="button" class="adj-remove" onclick="window.removeAdjustmentLine(this)" title="Удалить строку" aria-label="Удалить строку">✕</button>
     </div>`;
 }
 
-function adjustmentListHtml(kind, lines) {
+function adjustmentListHtml(kind, lines, options = {}) {
     return lines.length
-        ? lines.map(line => adjustmentLineHtml(kind, line)).join('')
+        ? lines.map(line => adjustmentLineHtml(kind, line, {
+            selfEmployment: options.markSelfEmployment === true && kind === 'bonus' && isSelfEmploymentBonus(line)
+        })).join('')
         : `<div class="adj-empty-hint" style="font-size:.72rem; color:var(--mut); padding:4px 0 8px;">Пока пусто — добавьте строку или нажмите шаблон.</div>`;
 }
 
-function adjustmentSectionHtml({ kind, title, hint, templates, lines }) {
+function adjustmentSectionHtml({ kind, title, hint, templates, lines, markSelfEmployment = false, extraHtml = '' }) {
     const listId = kind === 'deduction' ? 'adjDeductionsList' : 'adjBonusesList';
     return `
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
@@ -1286,11 +1302,12 @@ function adjustmentSectionHtml({ kind, title, hint, templates, lines }) {
                 ${title}
             </div>
             <div style="font-size:.7rem; color:var(--mut); margin-bottom:8px;">${hint}</div>
-            <div id="${listId}">${adjustmentListHtml(kind, lines)}</div>
+            <div id="${listId}">${adjustmentListHtml(kind, lines, { markSelfEmployment })}</div>
             <div style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 8px;">
                 ${templates.map(label => `<button type="button" class="btn-sm ghost" onclick="window.addAdjustmentLine('${kind}', '${escapeHtml(label).replace(/'/g, '&#039;')}')" style="font-size:.7rem; padding:5px 9px; border-radius:999px;">+ ${escapeHtml(label)}</button>`).join('')}
             </div>
             <button type="button" class="btn-sm ghost" onclick="window.addAdjustmentLine('${kind}', '')" style="font-size:.72rem; padding:6px 12px;">+ Своя строка</button>
+            ${extraHtml}
         </div>
     `;
 }
@@ -1303,6 +1320,14 @@ window.addAdjustmentLine = function(kind, label = '') {
     list.insertAdjacentHTML('beforeend', adjustmentLineHtml(kind, createAdjustmentLine(label)));
     const row = list.lastElementChild;
     row?.querySelector('.adj-amount')?.focus();
+};
+
+window.removeAdjustmentLine = function(btn) {
+    const row = btn?.closest('.adj-line');
+    const editor = btn?.closest('#payoutAdjustmentEditor');
+    row?.remove();
+    // В модалке оплаты ЗП любое изменение списка строк пересчитывает суммы
+    if (editor) editor.dispatchEvent(new Event('input', { bubbles: true }));
 };
 
 function readAdjustmentLines(kind) {
@@ -1342,6 +1367,13 @@ function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
     const retouchHint = isPrinter
         ? 'Ставка за макет × количество макетов, которое указал сотрудник.'
         : 'Ставка за макет × количество обработанных макетов.';
+    const selfEmploymentActive = adj.bonuses.some(isSelfEmploymentBonus);
+    const selfEmploymentBtnHtml = `
+        <button type="button" id="selfEmploymentBtn" class="self-employment-btn${selfEmploymentActive ? ' active' : ''}" aria-pressed="${selfEmploymentActive ? 'true' : 'false'}" title="Надбавка 6% для самозанятых">
+            <span class="se-icon" aria-hidden="true">${selfEmploymentActive ? '✓' : '＋'}</span>
+            <span class="se-label">${SELF_EMPLOYMENT_LABEL}</span>
+        </button>
+    `;
     return `
         <div id="payoutAdjustmentEditor" style="background:rgba(255,255,255,.025); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:16px;">
             <div style="font-size:.9rem; font-weight:700; color:var(--amber); margin-bottom:4px;">🧾 Надбавки, вычеты и ${isPrinter ? 'макеты' : 'ретушь'}</div>
@@ -1354,7 +1386,9 @@ function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
                 title: '🌟 Надбавки и премии',
                 hint: 'Дополнительные начисления с расшифровкой.',
                 templates: BONUS_TEMPLATES,
-                lines: adj.bonuses
+                lines: adj.bonuses,
+                markSelfEmployment: true,
+                extraHtml: selfEmploymentBtnHtml
             })}
 
             ${adjustmentSectionHtml({
@@ -2772,30 +2806,24 @@ window.showRequestDetails = function(requestId) {
 
         ${payoutAdjustmentEditorHtml(payroll.adjustments, settings.role)}
 
-        <!-- ★ Ручная корректировка: две стороны -->
+        <!-- ★ Ручная корректировка: только финальная сумма (на руки) -->
         <div style="background:rgba(255,181,46,.08); padding:12px 14px; border-radius:10px; margin-bottom:16px; border:1px dashed var(--amber);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-                <label style="font-size:.8rem; color:var(--amber); font-weight:600;">💰 Сумма к начислению (до вычета):</label>
-                <div style="display:flex; align-items:center; gap:6px;">
-                    <input type="number" id="adminSalaryOverride" 
-                           value="${Math.round(payroll.grossTotal)}" 
-                           min="0" step="100"
-                           style="width:130px; padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg2); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold;">
-                    <span style="font-size:.85rem; color:var(--mut);">₽</span>
-                </div>
-            </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-top:10px; border-top:1px dashed rgba(255,181,46,.3);">
-                <label style="font-size:.8rem; color:var(--teal); font-weight:600;">💵 К выплате на руки (финальная):</label>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <label for="adminFinalPayInput" style="font-size:.8rem; color:var(--teal); font-weight:600;">💵 К выплате на руки (финальная):</label>
                 <div style="display:flex; align-items:center; gap:6px;">
                     <input type="number" id="adminFinalPayInput" 
                            value="${Math.round(netPay)}" 
-                           min="0" step="100"
-                           style="width:130px; padding:6px 10px; border-radius:6px; border:1px solid var(--teal); background:rgba(62,207,168,.08); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold;">
+                           min="0" step="100" inputmode="numeric"
+                           style="width:140px; padding:8px 10px; border-radius:6px; border:1px solid var(--teal); background:rgba(62,207,168,.08); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold; font-size:1rem;">
                     <span style="font-size:.85rem; color:var(--mut);">₽</span>
                 </div>
             </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:10px; padding-top:8px; border-top:1px dashed rgba(255,181,46,.3); font-size:.75rem; color:var(--mut);">
+                <span>Сумма к начислению (до вычета):</span>
+                <b id="adminGrossInfo" style="color:var(--amber2); font-family:var(--mono); white-space:nowrap;">${Math.round(payroll.grossTotal).toLocaleString()} ₽</b>
+            </div>
             <div style="font-size:.65rem; color:var(--mut); margin-top:8px;">
-                💡 Введи сумму в любое из полей — второе пересчитается автоматически. Удобно, когда нужно выдать «на руки» ровно X ₽.
+                💡 Можно ввести сумму «на руки» вручную — сумма к начислению и расшифровка пересчитаются автоматически.
             </div>
         </div>
 
@@ -2823,7 +2851,7 @@ window.showRequestDetails = function(requestId) {
         ` : `
             <div style="background:rgba(62,207,168,.15); padding:14px; border-radius:10px; border:2px solid var(--teal); text-align:center; margin-bottom:16px;">
                 <div style="color:var(--mut); font-size:.75rem; margin-bottom:4px;">К ВЫПЛАТЕ</div>
-                <div style="font-size:2rem; font-weight:bold; color:var(--teal);">${Math.round(netPay).toLocaleString()} ₽</div>
+                <div id="adminFinalPayBig" style="font-size:2rem; font-weight:bold; color:var(--teal);">${Math.round(netPay).toLocaleString()} ₽</div>
             </div>
         `}
         
@@ -2876,10 +2904,9 @@ window.showRequestDetails = function(requestId) {
         return getAdjustmentTotals(readDraftAdjustments());
     }
 
-    function renderAdminBreakdown(draftTotals) {
+    function renderAdminBreakdown(draftTotals, gross) {
         const bd = document.getElementById('adminPayrollBreakdown');
         if (!bd) return;
-        const gross = parseFloat(document.getElementById('adminSalaryOverride')?.value) || 0;
         const percentDeduction = payroll.dedRate > 0
             ? getDeductionBase(gross, draftTotals.retouchAmount) * payroll.dedRate
             : 0;
@@ -2890,13 +2917,48 @@ window.showRequestDetails = function(requestId) {
         }, settings.role);
     }
 
-    // ★ Универсальная функция пересчёта — работает в обе стороны
+    // ★ Надбавка «6% САМОЗАНЯТОСТЬ»: строка-надбавка, сумма которой считается автоматически
+    function getSelfEmploymentRow() {
+        return document.querySelector('#adjBonusesList .adj-line[data-self-employment="1"]');
+    }
+
+    function syncSelfEmploymentUI() {
+        const btn = document.getElementById('selfEmploymentBtn');
+        if (!btn) return;
+        const active = !!getSelfEmploymentRow();
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        const icon = btn.querySelector('.se-icon');
+        if (icon) icon.textContent = active ? '✓' : '＋';
+    }
+
+    function calcSelfEmploymentBase() {
+        const retouch = readRetouchDraft();
+        const retouchAmount = retouch.enabled ? (Number(retouch.rate) || 0) * (Number(retouch.count) || 0) : 0;
+        const selfRow = getSelfEmploymentRow();
+        let otherBonuses = 0;
+        document.querySelectorAll('#adjBonusesList .adj-line').forEach(row => {
+            if (row === selfRow) return;
+            otherBonuses += parseFloat(row.querySelector('.adj-amount')?.value) || 0;
+        });
+        return Math.max(0, (Number(stats.total) || 0) + otherBonuses + retouchAmount);
+    }
+
+    function applySelfEmploymentAmount() {
+        const row = getSelfEmploymentRow();
+        if (!row) return;
+        const amount = Math.round(calcSelfEmploymentBase() * SELF_EMPLOYMENT_RATE);
+        const amountInput = row.querySelector('.adj-amount');
+        if (amountInput) amountInput.value = amount;
+    }
+
     function recalcAdminTotals(source) {
-        // source = 'gross' | 'final' | 'deduct'
-        const grossEl = document.getElementById('adminSalaryOverride');
+        // source = 'gross' (изменились надбавки/вычеты/ретушь/аванс) | 'final' (админ ввёл сумму на руки)
         const finalInputEl = document.getElementById('adminFinalPayInput');
         const afterTaxEl = document.getElementById('adminAfterTaxDisplay');
         const finalPayEl = document.getElementById('adminFinalPay');
+        const finalPayBigEl = document.getElementById('adminFinalPayBig');
+        const grossInfoEl = document.getElementById('adminGrossInfo');
         const deductEl = document.getElementById('adminDeductInput');
 
         const taxRate = payroll.dedRate;
@@ -2906,13 +2968,14 @@ window.showRequestDetails = function(requestId) {
         const retouchAmount = Number(draftTotals.retouchAmount) || 0;
         const afterTaxFor = (grossValue) => grossValue - getDeductionBase(grossValue, retouchAmount) * taxRate;
 
-        let gross = parseFloat(grossEl?.value) || 0;
+        const autoGross = (Number(stats.total) || 0) + draftTotals.additionsTotal;
+        let gross = autoGross;
         let finalPay = parseFloat(finalInputEl?.value) || 0;
         let deduct = parseFloat(deductEl?.value) || 0;
         deduct = Math.min(Math.max(deduct, 0), activeAdv);
 
         if (source === 'final') {
-            // Админ ввёл финальную сумму → пересчитываем gross обратным ходом
+            // Админ ввёл финальную сумму → считаем gross обратным ходом (для расшифровки)
             // final + deduct + manual = gross − (gross − retouch) × rate
             const afterTax = finalPay + deduct + manualDeduction;
             const rateLeft = 1 - taxRate;
@@ -2920,34 +2983,53 @@ window.showRequestDetails = function(requestId) {
                 ? (afterTax - retouchAmount * taxRate) / rateLeft
                 : afterTax;
             gross = Math.max(0, gross);
-            if (grossEl) grossEl.value = Math.round(gross);
+            finalPay = Math.max(0, finalPay);
         } else {
-            // Изменили gross или deduct → пересчитываем finalPay
-            const afterTax = afterTaxFor(gross);
-            finalPay = Math.max(0, afterTax - manualDeduction - deduct);
+            // Изменились надбавки/вычеты/ретушь/аванс → пересчитываем финальную сумму
+            gross = autoGross;
+            finalPay = Math.max(0, afterTaxFor(gross) - manualDeduction - deduct);
             if (finalInputEl) finalInputEl.value = Math.round(finalPay);
         }
 
         // Обновляем отображение
-        const newAfterTax = afterTaxFor(gross) - manualDeduction;
-        if (afterTaxEl) afterTaxEl.textContent = Math.round(Math.max(0, newAfterTax)).toLocaleString() + ' ₽';
+        const newAfterTax = Math.max(0, afterTaxFor(gross) - manualDeduction);
+        if (afterTaxEl) afterTaxEl.textContent = Math.round(newAfterTax).toLocaleString() + ' ₽';
         if (finalPayEl) finalPayEl.textContent = Math.round(finalPay).toLocaleString() + ' ₽';
+        if (finalPayBigEl) finalPayBigEl.textContent = Math.round(finalPay).toLocaleString() + ' ₽';
+        if (grossInfoEl) grossInfoEl.textContent = Math.round(gross).toLocaleString() + ' ₽';
 
-        renderAdminBreakdown(draftTotals);
+        renderAdminBreakdown(draftTotals, gross);
     }
 
     // ★ Изменение надбавок/вычетов/ретуши → пересчёт начисления и финальной суммы
     function onAdjustmentsChanged() {
+        applySelfEmploymentAmount();
+        syncSelfEmploymentUI();
         const draftTotals = getDraftTotals();
-        const grossEl = document.getElementById('adminSalaryOverride');
-        if (grossEl) grossEl.value = Math.round(stats.total + draftTotals.additionsTotal);
         updateRetouchTotal();
         recalcAdminTotals('gross');
     }
 
-    document.getElementById('adminSalaryOverride')?.addEventListener('input', () => recalcAdminTotals('gross'));
+    // ★ Кнопка «6% САМОЗАНЯТОСТЬ»: включает/выключает надбавку и пересчитывает сумму
+    function toggleSelfEmployment() {
+        const list = document.getElementById('adjBonusesList');
+        if (!list) return;
+        const existing = getSelfEmploymentRow();
+        if (existing) {
+            existing.remove();
+        } else {
+            list.querySelector('.adj-empty-hint')?.remove();
+            list.insertAdjacentHTML('beforeend', adjustmentLineHtml('bonus', {
+                label: SELF_EMPLOYMENT_LABEL,
+                amount: 0
+            }, { selfEmployment: true }));
+        }
+        onAdjustmentsChanged();
+    }
+
     document.getElementById('adminFinalPayInput')?.addEventListener('input', () => recalcAdminTotals('final'));
-    document.getElementById('adminDeductInput')?.addEventListener('input', () => recalcAdminTotals('deduct'));
+    document.getElementById('adminDeductInput')?.addEventListener('input', () => recalcAdminTotals('gross'));
+    document.getElementById('selfEmploymentBtn')?.addEventListener('click', toggleSelfEmployment);
 
     const payoutEditor = document.getElementById('payoutAdjustmentEditor');
     payoutEditor?.addEventListener('input', onAdjustmentsChanged);
@@ -2982,9 +3064,8 @@ window.showRequestDetails = function(requestId) {
         if (!isNaN(finalInputVal) && finalInputVal >= 0) {
             finalPayToConfirm = Math.round(finalInputVal);
         } else {
-            const grossFromInput = parseFloat(document.getElementById('adminSalaryOverride')?.value)
-                || (stats.total + draftTotals.additionsTotal);
-            const tmpAfterTax = grossFromInput - getDeductionBase(grossFromInput, retouchAmount) * taxRate;
+            const calculatedGross = (Number(stats.total) || 0) + draftTotals.additionsTotal;
+            const tmpAfterTax = calculatedGross - getDeductionBase(calculatedGross, retouchAmount) * taxRate;
             finalPayToConfirm = Math.round(Math.max(0, tmpAfterTax - manualDeduction - actualDeduct));
         }
 
