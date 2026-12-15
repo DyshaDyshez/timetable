@@ -25,12 +25,27 @@ const EMPLOYEE_ID = urlParams.get('id');
 
 // ★ Кому кол-во макетов автоматически подставляется из «Аналитики заказов»
 // (Firestore: madeLayouts/<Bitrix ID>). Ключ — ID сотрудника в timetable.
-// Если Bitrix ID неизвестен (null), документ ищется по фамилии сотрудника.
-const MADE_LAYOUTS_BITRIX_IDS = {
-    'YaEeq4w5xFN2xLB3UcrS': '176', // Кашина Е. — Екатерина Кашина
-    'nbBjsOTTSRIO6aBsslAN': '178', // Горбунов А. — Андрей Горбунов
-    'EwPaXhVLfPxrlh99icvi': null   // Кондратьев И. — ищем по фамилии в madeLayouts
+// ids: один ID — его личные макеты; несколько — сумма макетов этих сотрудников.
+const MADE_LAYOUTS_SOURCES = {
+    'YaEeq4w5xFN2xLB3UcrS': { // Кашина Е. — Екатерина Кашина (Bitrix ID 176)
+        ids: ['176'],
+        note: ''
+    },
+    'nbBjsOTTSRIO6aBsslAN': { // Горбунов А. — Андрей Горбунов (Bitrix ID 178)
+        ids: ['178'],
+        note: ''
+    },
+    'EwPaXhVLfPxrlh99icvi': { // Кондратьев И. — общая цифра готовых макетов команды
+        ids: ['176', '178', '66'], // Кашина + Горбунов + Каюдина
+        note: 'Горбунов + Кашина + Каюдина'
+    }
 };
+
+function getMadeLayoutsSource() {
+    return Object.prototype.hasOwnProperty.call(MADE_LAYOUTS_SOURCES, EMPLOYEE_ID)
+        ? MADE_LAYOUTS_SOURCES[EMPLOYEE_ID]
+        : null;
+}
 
 if (!EMPLOYEE_ID) {
     document.body.innerHTML = `
@@ -53,7 +68,6 @@ let currentData = null;
 let currentAdjustments = normalizeAdjustments({});
 let currentAdjustmentsRaw = null;
 let currentLayoutsSource = 'manual'; // 'analytics' — цифра подставлена из madeLayouts
-let madeLayoutsDocIdCache; // undefined — ещё не искали, строка — ID документа
 let currentPaidRequest = null;
 let currentPayrollResult = null;
 let employeeName = 'Сотрудник';
@@ -304,62 +318,43 @@ async function loadPaidRequest(weekKey) {
 
 /** Строка «Сделано макетов» доступна печатникам и сотрудникам из madeLayouts */
 function canEditLayouts() {
-    return canReportLayouts(settings.role)
-        || Object.prototype.hasOwnProperty.call(MADE_LAYOUTS_BITRIX_IDS, EMPLOYEE_ID);
+    return canReportLayouts(settings.role) || !!getMadeLayoutsSource();
 }
 
-function normNameForMatch(value) {
-    return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+/** Значение макетов из одного документа madeLayouts за неделю (или null) */
+async function loadMadeLayoutsDocWeek(docId, mondayStr) {
+    const snap = await getDoc(doc(db, 'madeLayouts', docId));
+    if (!snap.exists()) return null;
+    const data = snap.data() || {};
+    const weeks = data.weeks && typeof data.weeks === 'object' ? data.weeks : {};
+    const entry = weeks[mondayStr];
+    if (entry === undefined || entry === null) return null;
+    const rawValue = typeof entry === 'object' ? entry.value : entry;
+    const value = Number(rawValue);
+    if (!Number.isFinite(value)) return null;
+    return Math.max(0, Math.floor(value));
 }
 
-async function resolveMadeLayoutsDocId() {
-    if (madeLayoutsDocIdCache) return madeLayoutsDocIdCache;
-    if (!Object.prototype.hasOwnProperty.call(MADE_LAYOUTS_BITRIX_IDS, EMPLOYEE_ID)) {
-        madeLayoutsDocIdCache = null;
-        return null;
-    }
-    const explicitId = MADE_LAYOUTS_BITRIX_IDS[EMPLOYEE_ID];
-    if (explicitId) {
-        madeLayoutsDocIdCache = explicitId;
-        return explicitId;
-    }
-
-    // Bitrix ID ещё не известен — ищем документ в madeLayouts по фамилии
-    try {
-        const surname = normNameForMatch(employeeName).split(' ')[0] || '';
-        if (!surname) return null;
-        const snap = await getDocs(collection(db, 'madeLayouts'));
-        let foundId = null;
-        snap.forEach(d => {
-            if (foundId) return;
-            const docName = normNameForMatch(d.data()?.name);
-            if (docName.split(' ').includes(surname)) foundId = d.id;
-        });
-        if (foundId) {
-            madeLayoutsDocIdCache = foundId;
-            return foundId;
-        }
-    } catch (e) {
-        console.warn('Не удалось найти сотрудника в madeLayouts:', e);
-    }
-    return null;
-}
-
-/** Возвращает число макетов из madeLayouts за неделю (понедельник YYYY-MM-DD) */
+/**
+ * Возвращает число макетов из madeLayouts за неделю (понедельник YYYY-MM-DD).
+ * Для одного ID — его значение, для нескольких — сумму значений.
+ */
 async function loadMadeLayoutsForWeek(mondayStr) {
+    const source = getMadeLayoutsSource();
+    if (!source || !Array.isArray(source.ids) || source.ids.length === 0) return null;
     try {
-        const docId = await resolveMadeLayoutsDocId();
-        if (!docId) return null;
-        const snap = await getDoc(doc(db, 'madeLayouts', docId));
-        if (!snap.exists()) return null;
-        const data = snap.data() || {};
-        const weeks = data.weeks && typeof data.weeks === 'object' ? data.weeks : {};
-        const entry = weeks[mondayStr];
-        if (entry === undefined || entry === null) return null;
-        const rawValue = typeof entry === 'object' ? entry.value : entry;
-        const value = Number(rawValue);
-        if (!Number.isFinite(value)) return null;
-        return Math.max(0, Math.floor(value));
+        const values = await Promise.all(source.ids.map(async id => {
+            try {
+                return await loadMadeLayoutsDocWeek(id, mondayStr);
+            } catch (e) {
+                console.warn(`Не удалось загрузить макеты из аналитики (${id}):`, e);
+                return undefined; // ошибка загрузки
+            }
+        }));
+        if (values.some(v => v === undefined)) return null;
+        const present = values.filter(v => v !== null);
+        if (present.length === 0) return null;
+        return present.reduce((sum, v) => sum + v, 0);
     } catch (e) {
         console.warn('Не удалось загрузить макеты из аналитики:', e);
         return null;
@@ -374,7 +369,7 @@ async function loadMadeLayoutsForWeek(mondayStr) {
  */
 async function syncMadeLayoutsForWeek(weekKey, mondayStr) {
     currentLayoutsSource = 'manual';
-    if (!Object.prototype.hasOwnProperty.call(MADE_LAYOUTS_BITRIX_IDS, EMPLOYEE_ID)) return;
+    if (!getMadeLayoutsSource()) return;
     if (currentPaidRequest) return;
 
     const autoValue = await loadMadeLayoutsForWeek(mondayStr);
@@ -486,18 +481,25 @@ function renderLayoutsRow() {
     const rate = layoutsRate();
     const isPaid = !!currentPaidRequest;
     const isAuto = currentLayoutsSource === 'analytics' && !isPaid;
+    const sourceNote = getMadeLayoutsSource()?.note || '';
+    const autoHint = sourceNote
+        ? `🤖 Подставлена общая цифра готовых макетов (${sourceNote}) — можно изменить вручную`
+        : '🤖 Количество подставлено из «Аналитики заказов» — можно изменить вручную';
+    const autoTitle = sourceNote
+        ? `Общая цифра макетов: ${sourceNote}. Можно изменить вручную.`
+        : 'Значение из «Аналитики заказов». Можно изменить вручную.';
 
     if (rateEl) rateEl.textContent = `× ${rate.toLocaleString()} ₽${isPaid ? ' · оплачено' : ''}`;
     if (hint) {
         hint.style.display = isAuto ? '' : 'none';
-        if (isAuto) hint.textContent = '🤖 Количество подставлено из «Аналитики заказов» — можно изменить вручную';
+        if (isAuto) hint.textContent = autoHint;
     }
     if (input) {
         if (document.activeElement !== input) input.value = count;
         input.disabled = isPaid;
         input.title = isPaid
             ? 'Неделя уже оплачена — изменение недоступно'
-            : (isAuto ? 'Значение из «Аналитики заказов». Можно изменить вручную.' : '');
+            : (isAuto ? autoTitle : '');
     }
 
     updateLayoutsAmountPreview();
