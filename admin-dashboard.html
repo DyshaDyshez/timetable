@@ -1671,9 +1671,11 @@
                     <label>Время окончания (опционально)</label>
                     <input type="time" id="editDayEnd" value="17:00">
                 </div>
+                <div id="editDayHoursDisplay" style="font-size:.8rem; color:var(--teal); margin-top:8px; font-weight:600;"></div>
                 <div style="font-size:.7rem;color:var(--mut);margin-top:8px;">
                     💡 Если часы = 0 — день станет нерабочим.
-                    <br>Если часы > 0 — день станет рабочим с указанными часами.
+                    <br>Если часы &gt; 0 — день станет рабочим с указанными часами.
+                    <br>При изменении времени начала/окончания часы пересчитываются автоматически.
                 </div>
             </div>
             <div class="modal-actions">
@@ -1683,6 +1685,6 @@
         </div>
     </div>
 
-    <script type="module" src="admin-dashboard.js?v=20261215"></script>
+    <script type="module" src="admin-dashboard.js?v=20261215b"></script>
 </body>
 </html>
