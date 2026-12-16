@@ -390,6 +390,8 @@ function applySettingsData(data) {
 async function loadSettings() {
     try {
         const d = await getDoc(doc(db, 'salarySettings', EMPLOYEE_ID));
+        // Офлайн-ответ из кэша Firestore не должен затирать наш localStorage-кэш
+        if (d.metadata?.fromCache === true && viewCache.settings) return false;
         if (d.exists()) {
             applySettingsData(d.data());
         } else {
@@ -406,6 +408,13 @@ async function loadAttendance() {
     try {
         const q = query(collection(db, 'attendance'), where('employeeId', '==', EMPLOYEE_ID));
         const snap = await getDocs(q);
+        const fromCache = snap.metadata?.fromCache === true;
+        const cached = viewCache.attendance;
+        const hasCached = cached && typeof cached === 'object' && Object.keys(cached).length > 0;
+        if (fromCache && hasCached) {
+            // Офлайн: оставляем данные из нашего кэша
+            return false;
+        }
         allAttendance = {};
         snap.forEach(d => {
             const data = d.data();
@@ -445,11 +454,14 @@ async function fetchWeekBundle(weekKey) {
     const paidRequests = [];
     paidSnap.forEach(d => paidRequests.push({ id: d.id, ...d.data() }));
     paidRequests.sort((a, b) => String(b.paidAt || '').localeCompare(String(a.paidAt || '')));
+    const fromCache = [weekSnap, adjSnap, paidSnap, pendingSnap]
+        .some(s => s.metadata?.fromCache === true);
     return {
         dbWeek,
         adjustmentsRaw,
         paidRequest: paidRequests[0] || null,
-        pendingRequest: !pendingSnap.empty
+        pendingRequest: !pendingSnap.empty,
+        fromCache
     };
 }
 
@@ -1438,14 +1450,22 @@ async function refreshWeek() {
     }
     if (seq !== weekRefreshSeq) return;
 
-    if (bundle) {
+    if (bundle && !(bundle.fromCache && cached)) {
         applyWeekBundle(weekKey, dates, { ...bundle, layoutsSource: 'manual' });
         await syncMadeLayoutsForWeek(weekKey, mondayStr);
         if (seq !== weekRefreshSeq) return;
         update();
         applyPendingRequestState();
         cacheCurrentWeek();
-    } else if (!cached) {
+    } else if (!cached && bundle) {
+        // Нет localStorage-кэша, но есть ответ Firestore (в т.ч. офлайн-кэш)
+        applyWeekBundle(weekKey, dates, { ...bundle, layoutsSource: 'manual' });
+        await syncMadeLayoutsForWeek(weekKey, mondayStr);
+        if (seq !== weekRefreshSeq) return;
+        update();
+        applyPendingRequestState();
+        cacheCurrentWeek();
+    } else if (!bundle && !cached) {
         // Нет ни сети, ни кэша — показываем неделю по доступным отметкам
         applyWeekBundle(weekKey, dates, { layoutsSource: 'manual' });
         update();
@@ -2299,6 +2319,10 @@ async function loadMyAdvances() {
             where('status', '==', 'active')
         );
         const snap = await getDocs(q);
+        // Офлайн-ответ из кэша Firestore не должен затирать наш localStorage-кэш
+        if (snap.metadata?.fromCache === true && Array.isArray(viewCache.advances) && viewCache.advances.length > 0) {
+            return false;
+        }
         const advances = [];
         snap.forEach(d => advances.push({ id: d.id, ...d.data() }));
         setAdvances(advances);
