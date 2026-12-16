@@ -1,6 +1,10 @@
 # Firebase Functions dependencies
 functions/node_modules/
 
+# Wrangler local state
+push-worker/.wrangler/
+.wrangler/
+
 # Local logs / OS files
 *.log
 Thumbs.db

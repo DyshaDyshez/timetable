@@ -394,6 +394,7 @@
         localStorage.removeItem('selectedEmployeeId');
         employeeSession = null;
         currentAdmin = null;
+        try { await window.MobileApp?.refreshDeviceToken?.(); } catch {}
         renderSession();
         showScreen('roleScreen');
     }

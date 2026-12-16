@@ -70,9 +70,10 @@ function getMadeLayoutsSource() {
 }
 
 // Выход из аккаунта сотрудника
-function logoutEmployee() {
+async function logoutEmployee() {
     localStorage.removeItem(SESSION_KEY);
     localStorage.removeItem('selectedEmployeeId');
+    try { await window.MobileApp?.refreshDeviceToken?.(); } catch {}
     location.replace('mobile.html?role=employee');
 }
 document.getElementById('employeeLogout')?.addEventListener('click', logoutEmployee);

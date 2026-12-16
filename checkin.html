@@ -776,9 +776,10 @@
         });
 
         // Выход из аккаунта сотрудника
-        document.getElementById('checkinLogout')?.addEventListener('click', () => {
+        document.getElementById('checkinLogout')?.addEventListener('click', async () => {
             localStorage.removeItem('employeeSession');
             localStorage.removeItem('selectedEmployeeId');
+            try { await window.MobileApp?.refreshDeviceToken?.(); } catch {}
             location.replace('mobile.html?role=employee');
         });
 
