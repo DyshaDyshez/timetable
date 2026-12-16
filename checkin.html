@@ -299,6 +299,7 @@
                 </div>
                 <div class="action-error" id="actionError" role="alert"></div>
                 <button class="close-btn" id="closeBtn">✕ Закрыть сейчас</button>
+                <button class="close-btn show" id="checkinLogout" style="border-color:rgba(229,72,77,.5);color:#ff9a9e;">⎋ Выйти из аккаунта</button>
                 <div class="debug-info" id="debugInfo"></div>
             </div>
         </div>
@@ -371,7 +372,13 @@
             return (Date.now() - last) < ATTENDANCE_COOLDOWN_MS;
         }
 
-        const savedId = localStorage.getItem('selectedEmployeeId');
+        const savedId = (() => {
+            try {
+                const s = JSON.parse(localStorage.getItem('employeeSession') || 'null');
+                if (s?.id) return s.id;
+            } catch {}
+            return localStorage.getItem('selectedEmployeeId');
+        })();
         if (savedId) {
             tryAuthorize(savedId);
         } else {
@@ -385,6 +392,13 @@
                 const docSnap = await getDoc(docRef);
                 if (docSnap.exists()) {
                     const data = docSnap.data();
+                    if (data.approved === false) {
+                        localStorage.removeItem('employeeSession');
+                        localStorage.removeItem('selectedEmployeeId');
+                        pinMode.style.display = 'block';
+                        pinInput.focus();
+                        return false;
+                    }
                     currentEmployeeId = employeeId;
                     currentEmployeeName = data.name || 'Сотрудник';
                     enterMainMode(employeeId);
@@ -409,7 +423,9 @@
                 const snapshot = await getDocs(q);
                 if (snapshot.empty) return null;
                 const doc = snapshot.docs[0];
-                return { id: doc.id, ...doc.data() };
+                const data = doc.data();
+                if (data.approved === false) return null;
+                return { id: doc.id, ...data };
             } catch (error) {
                 console.error('Ошибка поиска по PIN:', error);
                 return null;
@@ -759,6 +775,13 @@
             if (e.key === 'Escape' && !repeatDialog.hidden) closeRepeatDialog();
         });
 
+        // Выход из аккаунта сотрудника
+        document.getElementById('checkinLogout')?.addEventListener('click', () => {
+            localStorage.removeItem('employeeSession');
+            localStorage.removeItem('selectedEmployeeId');
+            location.replace('mobile.html?role=employee');
+        });
+
         // Кнопка «Закрыть сейчас» — если нужно закрыть вручную (для отладки)
         closeBtn.addEventListener('click', () => {
             try { window.close(); } catch (e) {}
@@ -773,5 +796,6 @@
 
         console.log('✅ Страница отметок загружена');
     </script>
+    <script type="module" src="mobile-native.js"></script>
 </body>
 </html>

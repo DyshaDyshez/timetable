@@ -39,6 +39,8 @@ import {
     BONUS_TEMPLATES
 } from './modules/adjustments.js';
 import { EMPLOYEE_ROLES, canReportLayouts } from './modules/roles.js';
+import { createNotification } from './modules/notifications.js';
+import { initNotificationCenter } from './modules/notification-center.js';
 
 
 
@@ -85,9 +87,11 @@ onAuthStateChanged(auth, (user) => {
         currentUser = user;
         const emailEl = document.getElementById('userEmail');
         if (emailEl) emailEl.textContent = '👤 ' + user.email;
+        initNotificationCenter({ audience: 'admin' });
         startListening();
     } else {
-        window.location.href = 'index.html';
+        const native = !!window.Capacitor?.isNativePlatform?.();
+        window.location.href = native ? 'mobile.html' : 'index.html';
     }
 });
 
@@ -120,7 +124,11 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 function startListening() {
     onSnapshot(collection(db, 'salaryEmployees'), (snapshot) => {
         allEmployees = [];
-        snapshot.forEach(doc => allEmployees.push({ id: doc.id, ...doc.data() }));
+        snapshot.forEach(doc => {
+            const emp = { id: doc.id, ...doc.data() };
+            // Заявки, ожидающие одобрения, не попадают в зарплату и график
+            if (emp.approved !== false) allEmployees.push(emp);
+        });
         allEmployees.sort((a, b) => a.name?.localeCompare(b.name) || 0);
         window.__allEmployees = allEmployees;
         scheduleRender();
@@ -1236,8 +1244,8 @@ window.openAdminDayPicker = function(event, el) {
 // ============================================
 window.openAsEmployee = function(employeeId) {
     if (!employeeId) return;
-    const url = `employee-view.html?id=${encodeURIComponent(employeeId)}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const url = `employee-view.html?id=${encodeURIComponent(employeeId)}&admin=1`;
+    location.href = url;
 };
 
 // ============================================
@@ -2167,6 +2175,16 @@ async function saveEmployeeDay() {
             end: end
         });
 
+        // Уведомление сотруднику об изменении дня
+        createNotification({
+            audience: 'employee',
+            employeeId,
+            type: 'week_edit',
+            title: 'График изменён',
+            body: `${dateStr}: ${hours > 0 ? 'рабочий день, ' + hours + ' ч' : 'выходной'}.`,
+            url: 'employee-view.html'
+        });
+
         showNotification(`✅ День обновлён: ${hours > 0 ? hours + 'ч' : 'нерабочий'}`);
     } catch (error) {
         showNotification('❌ Ошибка сохранения: ' + error.message, true);
@@ -2919,6 +2937,16 @@ window.showAdvanceDetails = function(requestId) {
                 amount: request.amount 
             });
 
+            // Уведомление сотруднику о выданном авансе
+            createNotification({
+                audience: 'employee',
+                employeeId: request.employeeId,
+                type: 'advance_approved',
+                title: 'Аванс выдан',
+                body: `${Number(request.amount).toLocaleString('ru-RU')} ₽ зачислено в счёт аванса.`,
+                url: 'employee-view.html'
+            });
+
             modal.classList.remove('active');
             showNotification(`✅ Аванс выдан!`);
             renderSalary();
@@ -3335,6 +3363,16 @@ window.showRequestDetails = function(requestId) {
                 employeeName: request.employeeName, 
                 amount: Math.round(finalPayToConfirm),
                 deductedAdvance: actualDeduct
+            });
+
+            // Уведомление сотруднику о выплате
+            createNotification({
+                audience: 'employee',
+                employeeId: request.employeeId,
+                type: 'salary_paid',
+                title: 'Зарплата выплачена',
+                body: `${request.employeeName}: ${Math.round(finalPayToConfirm).toLocaleString('ru-RU')} ₽ за неделю${request.weekKey ? ' ' + request.weekKey : ''}.`,
+                url: 'employee-view.html'
             });
             
             // ★ ЧАСТИЧНОЕ СПИСАНИЕ АВАНСА

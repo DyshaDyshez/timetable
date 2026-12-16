@@ -113,10 +113,15 @@ function loadEmployees() {
 
             const card = document.createElement('div');
             card.className = 'employee-card';
+            const isPending = emp.approved === false;
             card.innerHTML = `
                 <div>
-                    <div class="emp-name">${emp.name || 'Без имени'}</div>
+                    <div class="emp-name">
+                        ${emp.name || 'Без имени'}
+                        ${isPending ? '<span style="font-size:.62rem;font-weight:700;color:var(--amber2);background:rgba(255,181,46,.14);border:1px solid rgba(255,181,46,.4);padding:2px 8px;border-radius:99px;margin-left:6px;vertical-align:middle;">НА ПРОВЕРКЕ</span>' : ''}
+                    </div>
                     <div class="emp-phone">📱 ${emp.phone || 'Нет телефона'}</div>
+                    ${isPending ? '<div style="font-size:.7rem;color:var(--mut);margin-top:4px;">Заявка из мобильного приложения</div>' : ''}
                 </div>
                 <div class="emp-pin">
                     <span style="font-size:.7rem; color:var(--mut);">PIN:</span>
@@ -127,8 +132,10 @@ function loadEmployees() {
                     <button class="pin-btn save" id="pinSaveBtn_${emp.id}" data-id="${emp.id}" style="display:none;" title="Сохранить">💾</button>
                 </div>
                 <div class="emp-actions">
+                    ${isPending ? `<button class="btn-approve" onclick="window.approveEmployee('${emp.id}')" style="background:rgba(62,207,168,.16);color:var(--teal);border:1px solid var(--teal);padding:6px 14px;border-radius:6px;cursor:pointer;font-size:.8rem;">✅ Одобрить</button>
+                    <button class="btn-reject" onclick="window.rejectEmployee('${emp.id}')" style="background:rgba(229,72,77,.12);color:#ff9a9e;border:1px solid rgba(229,72,77,.5);padding:6px 14px;border-radius:6px;cursor:pointer;font-size:.8rem;">❌ Отклонить</button>` : `
                     <button class="btn-copy-link" data-link="${employeeLink}">📋 Ссылка</button>
-                    <button class="btn-delete" onclick="window.deleteEmployee('${emp.id}')">🗑️</button>
+                    <button class="btn-delete" onclick="window.deleteEmployee('${emp.id}')">🗑️</button>`}
                 </div>
                 <div class="link-hint">${employeeLink}</div>
             `;
@@ -300,6 +307,7 @@ if (addBtn) {
                 name: name,
                 phone: phone,
                 pin: newPin,
+                approved: true,
                 createdAt: new Date().toISOString(),
                 adminId: auth.currentUser.uid,
                 adminEmail: auth.currentUser.email
@@ -323,6 +331,59 @@ if (addBtn) {
         }
     });
 }
+
+// ============================================
+// ОДОБРЕНИЕ / ОТКЛОНЕНИЕ ЗАЯВОК
+// ============================================
+window.approveEmployee = async (id) => {
+    try {
+        const empRef = doc(db, 'salaryEmployees', id);
+        const snap = await getDoc(empRef);
+        if (!snap.exists()) {
+            showNotification('❌ Заявка не найдена', true);
+            return;
+        }
+        const emp = snap.data();
+        await updateDoc(empRef, {
+            approved: true,
+            approvedAt: new Date().toISOString(),
+            approvedBy: auth.currentUser?.uid || '',
+            approvedEmail: auth.currentUser?.email || ''
+        });
+        try {
+            await addDoc(collection(db, 'notifications'), {
+                audience: 'employee',
+                employeeId: id,
+                type: 'registration_approved',
+                title: 'Доступ одобрен',
+                body: 'Администратор одобрил вашу заявку. Теперь можно войти по PIN.',
+                url: 'mobile.html?role=employee',
+                read: false,
+                createdAt: new Date().toISOString()
+            });
+        } catch (notifyErr) {
+            console.warn('Не удалось создать уведомление:', notifyErr);
+        }
+        showNotification(`✅ ${emp.name || 'Сотрудник'} одобрен`);
+        await logAction('approveEmployee', { employeeId: id, name: emp.name || '' });
+    } catch (error) {
+        showNotification('❌ Ошибка: ' + error.message, true);
+    }
+};
+
+window.rejectEmployee = async (id) => {
+    if (!confirm('❌ Отклонить заявку и удалить её?')) return;
+    try {
+        const empRef = doc(db, 'salaryEmployees', id);
+        const snap = await getDoc(empRef);
+        const emp = snap.exists() ? snap.data() : null;
+        await deleteDoc(empRef);
+        showNotification('Заявка отклонена');
+        await logAction('rejectEmployee', { employeeId: id, name: emp?.name || '' });
+    } catch (error) {
+        showNotification('❌ Ошибка: ' + error.message, true);
+    }
+};
 
 // ============================================
 // УДАЛЕНИЕ СОТРУДНИКА

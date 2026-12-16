@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0c1520">
+    <meta name="color-scheme" content="dark">
+    <title>Табель и зарплата — вход</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        body {
+            min-height: 100dvh;
+            background:
+                radial-gradient(900px 520px at 85% -10%, rgba(255,181,46,.16), transparent 60%),
+                radial-gradient(700px 560px at -10% 110%, rgba(62,207,168,.12), transparent 60%),
+                linear-gradient(180deg, #101c2b, #0c1520 60%);
+            background-attachment: fixed;
+        }
+        .auth-page {
+            width: min(460px, 100%);
+            margin: 0 auto;
+            padding: calc(20px + env(safe-area-inset-top)) 18px calc(28px + env(safe-area-inset-bottom));
+            min-height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            gap: 18px;
+        }
+        .brand { text-align: center; margin-bottom: 6px; }
+        .brand .logo {
+            width: 74px; height: 74px; margin: 0 auto 14px;
+            display: grid; place-items: center;
+            border-radius: 22px;
+            font-size: 38px;
+            background: linear-gradient(160deg, rgba(255,181,46,.22), rgba(255,181,46,.05));
+            border: 1px solid rgba(255,181,46,.35);
+            box-shadow: 0 18px 50px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.12);
+        }
+        .brand h1 {
+            font-family: var(--display);
+            font-size: clamp(1.7rem, 7vw, 2.4rem);
+            letter-spacing: .04em;
+            color: var(--amber);
+            text-transform: uppercase;
+            line-height: 1;
+        }
+        .brand p { color: var(--mut); font-size: .88rem; margin-top: 9px; }
+
+        .role-title {
+            font-size: .74rem;
+            letter-spacing: .14em;
+            text-transform: uppercase;
+            color: var(--mut);
+            text-align: center;
+            margin: 6px 0 2px;
+        }
+        .role-grid { display: grid; gap: 12px; }
+        .role-btn {
+            display: flex; align-items: center; gap: 15px;
+            width: 100%;
+            padding: 18px 18px;
+            border-radius: 16px;
+            border: 1px solid var(--line);
+            background: linear-gradient(180deg, var(--card), var(--card2));
+            color: var(--txt);
+            text-align: left;
+            cursor: pointer;
+            transition: transform .15s, border-color .2s, background .2s;
+            box-shadow: 0 10px 30px rgba(0,0,0,.22);
+        }
+        .role-btn:active { transform: scale(.985); }
+        .role-btn:hover { border-color: var(--amber); }
+        .role-btn.employee:hover { border-color: var(--teal); }
+        .role-icon {
+            flex: none; width: 52px; height: 52px; border-radius: 14px;
+            display: grid; place-items: center;
+            font-size: 26px;
+            background: rgba(255,181,46,.12);
+            border: 1px solid rgba(255,181,46,.3);
+        }
+        .role-btn.employee .role-icon {
+            background: rgba(62,207,168,.12);
+            border-color: rgba(62,207,168,.3);
+        }
+        .role-text b { display: block; font-size: 1.06rem; }
+        .role-text span { display: block; color: var(--mut); font-size: .78rem; margin-top: 3px; }
+        .role-arrow { margin-left: auto; color: var(--mut); font-size: 1.2rem; }
+
+        .auth-card {
+            background: linear-gradient(180deg, var(--card), var(--card2));
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            padding: 20px 18px;
+            box-shadow: 0 20px 60px rgba(0,0,0,.32);
+            animation: rise .25s both;
+        }
+        .auth-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+        .auth-card-head button {
+            width: 34px; height: 34px; border-radius: 10px;
+            border: 1px solid var(--line); background: rgba(255,255,255,.04);
+            color: var(--txt); cursor: pointer; font-size: 1rem;
+        }
+        .auth-card-head h2 { font-size: 1.12rem; font-weight: 700; }
+        .auth-card-head span { margin-left: auto; font-size: 1.4rem; }
+
+        .field { margin-bottom: 12px; }
+        .field label {
+            display: block; margin-bottom: 6px;
+            font-size: .72rem; letter-spacing: .08em; text-transform: uppercase;
+            color: var(--mut);
+        }
+        .field input {
+            width: 100%;
+            padding: 13px 14px;
+            border-radius: 11px;
+            border: 1px solid var(--line);
+            background: #0d1824;
+            color: var(--txt);
+            font-size: 1rem;
+            font-family: var(--body);
+        }
+        .field input:focus { border-color: var(--amber); outline: none; }
+        .field input::placeholder { color: #5f7286; }
+        .pin-input input {
+            text-align: center;
+            font-family: var(--mono);
+            font-size: 1.7rem;
+            letter-spacing: .55em;
+            text-indent: .55em;
+        }
+        .btn-primary {
+            width: 100%;
+            padding: 14px 18px;
+            border: 0; border-radius: 12px;
+            background: var(--amber);
+            color: #241d10;
+            font-weight: 800; font-size: 1rem;
+            cursor: pointer;
+            margin-top: 4px;
+        }
+        .btn-primary.teal { background: var(--teal); color: #061a14; }
+        .btn-primary:disabled { opacity: .55; cursor: wait; }
+        .auth-error {
+            min-height: 18px;
+            margin: 8px 2px 2px;
+            color: #ff8b90;
+            font-size: .78rem;
+            line-height: 1.35;
+        }
+        .auth-ok { color: var(--teal); }
+        .link-btn {
+            display: block; width: 100%;
+            margin-top: 12px; padding: 8px;
+            background: none; border: 0;
+            color: var(--amber2);
+            font-size: .82rem;
+            cursor: pointer;
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }
+        .session-banner {
+            display: flex; align-items: center; gap: 10px;
+            padding: 11px 13px;
+            border: 1px solid rgba(62,207,168,.3);
+            background: rgba(62,207,168,.08);
+            border-radius: 12px;
+            font-size: .8rem;
+            color: var(--txt);
+        }
+        .session-banner b { color: var(--teal); }
+        .session-banner .actions { margin-left: auto; display: flex; gap: 6px; }
+        .session-banner button {
+            padding: 6px 10px; border-radius: 8px;
+            border: 1px solid var(--line); background: rgba(255,255,255,.05);
+            color: var(--txt); font-size: .72rem; cursor: pointer;
+        }
+        .session-banner button.logout { color: #ff9a9e; border-color: rgba(229,72,77,.35); }
+
+        .success-box { text-align: center; padding: 8px 2px 2px; }
+        .success-box .big { font-size: 44px; margin-bottom: 8px; }
+        .success-box h3 { color: var(--teal); margin-bottom: 8px; font-size: 1.15rem; }
+        .success-box p { color: var(--mut); font-size: .86rem; line-height: 1.5; }
+
+        .hidden { display: none !important; }
+        @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+        @media (max-width: 380px) {
+            .role-btn { padding: 15px 14px; }
+            .role-icon { width: 46px; height: 46px; font-size: 23px; }
+        }
+    </style>
+</head>
+<body>
+<main class="auth-page">
+    <div class="brand">
+        <div class="logo" aria-hidden="true">🗓️</div>
+        <h1>Табель и зарплата</h1>
+        <p>Вход в приложение</p>
+    </div>
+
+    <div id="sessionBanner" class="session-banner hidden">
+        <span>Вы вошли как <b id="sessionName"></b></span>
+        <div class="actions">
+            <button id="sessionOpen" type="button">Открыть</button>
+            <button id="sessionLogout" class="logout" type="button">Выйти</button>
+        </div>
+    </div>
+
+    <!-- ВЫБОР РОЛИ -->
+    <section id="roleScreen">
+        <div class="role-title">Выберите, кто вы</div>
+        <div class="role-grid">
+            <button class="role-btn admin" id="roleAdmin" type="button">
+                <span class="role-icon">👨‍💼</span>
+                <span class="role-text">
+                    <b>Администратор</b>
+                    <span>Зарплаты, посещаемость, расписание</span>
+                </span>
+                <span class="role-arrow">›</span>
+            </button>
+            <button class="role-btn employee" id="roleEmployee" type="button">
+                <span class="role-icon">👤</span>
+                <span class="role-text">
+                    <b>Сотрудник</b>
+                    <span>Моя зарплата, отметки, график</span>
+                </span>
+                <span class="role-arrow">›</span>
+            </button>
+        </div>
+    </section>
+
+    <!-- ВХОД АДМИНА -->
+    <section id="adminScreen" class="auth-card hidden">
+        <div class="auth-card-head">
+            <button id="adminBack" type="button" aria-label="Назад">←</button>
+            <h2>Вход администратора</h2>
+            <span>👨‍💼</span>
+        </div>
+        <form id="adminForm" autocomplete="on">
+            <div class="field">
+                <label for="adminEmail">Email</label>
+                <input id="adminEmail" type="email" inputmode="email" autocomplete="username" placeholder="you@example.com" required>
+            </div>
+            <div class="field">
+                <label for="adminPassword">Пароль</label>
+                <input id="adminPassword" type="password" autocomplete="current-password" placeholder="••••••••" required>
+            </div>
+            <div id="adminError" class="auth-error"></div>
+            <button class="btn-primary" id="adminSubmit" type="submit">Войти</button>
+        </form>
+    </section>
+
+    <!-- ВХОД СОТРУДНИКА -->
+    <section id="employeeScreen" class="auth-card hidden">
+        <div class="auth-card-head">
+            <button id="employeeBack" type="button" aria-label="Назад">←</button>
+            <h2>Вход сотрудника</h2>
+            <span>👤</span>
+        </div>
+        <form id="employeeForm" autocomplete="off">
+            <div class="field pin-input">
+                <label for="employeePin">PIN-код</label>
+                <input id="employeePin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="••••" required>
+            </div>
+            <div id="employeeError" class="auth-error"></div>
+            <button class="btn-primary teal" id="employeeSubmit" type="submit">Войти</button>
+        </form>
+        <button class="link-btn" id="showRegister" type="button">Первый раз? Зарегистрироваться</button>
+    </section>
+
+    <!-- РЕГИСТРАЦИЯ СОТРУДНИКА -->
+    <section id="registerScreen" class="auth-card hidden">
+        <div class="auth-card-head">
+            <button id="registerBack" type="button" aria-label="Назад">←</button>
+            <h2>Регистрация</h2>
+            <span>📝</span>
+        </div>
+        <form id="registerForm" autocomplete="off">
+            <div class="field">
+                <label for="regName">ФИО</label>
+                <input id="regName" type="text" autocomplete="name" placeholder="Иванова Мария" required>
+            </div>
+            <div class="field">
+                <label for="regPhone">Телефон</label>
+                <input id="regPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 900 000-00-00">
+            </div>
+            <div class="field pin-input">
+                <label for="regPin">Придумайте PIN (3–6 цифр)</label>
+                <input id="regPin" type="password" inputmode="numeric" pattern="[0-9]*" minlength="3" maxlength="6" placeholder="••••" required>
+            </div>
+            <div class="field pin-input">
+                <label for="regPin2">Повторите PIN</label>
+                <input id="regPin2" type="password" inputmode="numeric" pattern="[0-9]*" minlength="3" maxlength="6" placeholder="••••" required>
+            </div>
+            <div id="registerError" class="auth-error"></div>
+            <button class="btn-primary teal" id="registerSubmit" type="submit">Отправить заявку</button>
+            <div style="margin-top:10px;color:var(--mut);font-size:.72rem;line-height:1.45;text-align:center;">
+                Заявку увидит администратор. Доступ появится после одобрения.
+            </div>
+        </form>
+    </section>
+
+    <!-- ЗАЯВКА ОТПРАВЛЕНА -->
+    <section id="successScreen" class="auth-card hidden">
+        <div class="success-box">
+            <div class="big">✅</div>
+            <h3>Заявка отправлена</h3>
+            <p>Администратор проверит её и одобрит доступ.<br>После одобрения вы сможете войти по своему PIN.</p>
+            <button class="btn-primary teal" id="successBack" type="button" style="margin-top:16px;">Понятно</button>
+        </div>
+    </section>
+</main>
+
+<script type="module">
+    import { firebaseConfig } from './config.js';
+    import { initializeApp } from './vendor/firebase/firebase-app.js';
+    import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from './vendor/firebase/firebase-auth.js';
+    import { getFirestore, collection, query, where, getDocs, addDoc } from './vendor/firebase/firebase-firestore.js';
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const $ = (id) => document.getElementById(id);
+    const SESSION_KEY = 'employeeSession';
+    const screens = ['roleScreen', 'adminScreen', 'employeeScreen', 'registerScreen', 'successScreen'];
+
+    let currentAdmin = null;
+    let employeeSession = readSession();
+
+    function readSession() {
+        try {
+            const raw = localStorage.getItem(SESSION_KEY);
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function showScreen(name) {
+        for (const id of screens) {
+            $(id).classList.toggle('hidden', id !== name);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function setError(el, text, ok = false) {
+        el.textContent = text || '';
+        el.classList.toggle('auth-ok', ok);
+    }
+
+    function setBusy(btn, busy, text) {
+        if (!btn) return;
+        btn.disabled = busy;
+        if (busy) {
+            btn.dataset.label = btn.textContent;
+            btn.textContent = text || 'Подождите…';
+        } else if (btn.dataset.label) {
+            btn.textContent = btn.dataset.label;
+            delete btn.dataset.label;
+        }
+    }
+
+    function renderSession() {
+        const banner = $('sessionBanner');
+        if (currentAdmin) {
+            banner.classList.remove('hidden');
+            $('sessionName').textContent = currentAdmin.email || 'администратор';
+            $('sessionOpen').textContent = 'Открыть панель';
+        } else if (employeeSession?.id) {
+            banner.classList.remove('hidden');
+            $('sessionName').textContent = employeeSession.name || 'сотрудник';
+            $('sessionOpen').textContent = 'Открыть';
+        } else {
+            banner.classList.add('hidden');
+        }
+    }
+
+    async function openCurrentSession() {
+        if (currentAdmin) {
+            location.href = 'admin-dashboard.html';
+            return;
+        }
+        if (employeeSession?.id) {
+            location.href = 'employee-view.html';
+            return;
+        }
+    }
+
+    async function logoutCurrent() {
+        if (currentAdmin) {
+            try { await signOut(auth); } catch {}
+        }
+        localStorage.removeItem(SESSION_KEY);
+        localStorage.removeItem('selectedEmployeeId');
+        employeeSession = null;
+        currentAdmin = null;
+        renderSession();
+        showScreen('roleScreen');
+    }
+
+    $('sessionOpen').addEventListener('click', openCurrentSession);
+    $('sessionLogout').addEventListener('click', logoutCurrent);
+
+    $('roleAdmin').addEventListener('click', () => {
+        setError($('adminError'), '');
+        showScreen('adminScreen');
+        setTimeout(() => $('adminEmail').focus(), 80);
+    });
+    $('roleEmployee').addEventListener('click', () => {
+        setError($('employeeError'), '');
+        showScreen('employeeScreen');
+        setTimeout(() => $('employeePin').focus(), 80);
+    });
+    $('adminBack').addEventListener('click', () => showScreen('roleScreen'));
+    $('employeeBack').addEventListener('click', () => showScreen('roleScreen'));
+    $('registerBack').addEventListener('click', () => showScreen('employeeScreen'));
+    $('successBack').addEventListener('click', () => showScreen('roleScreen'));
+    $('showRegister').addEventListener('click', () => {
+        setError($('registerError'), '');
+        showScreen('registerScreen');
+    });
+
+    // Админ: email + пароль через Firebase Auth
+    $('adminForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const email = $('adminEmail').value.trim();
+        const password = $('adminPassword').value;
+        if (!email || !password) return;
+        setError($('adminError'), '');
+        setBusy($('adminSubmit'), true, 'Вход…');
+        try {
+            await signInWithEmailAndPassword(auth, email, password);
+            location.href = 'admin-dashboard.html';
+        } catch (err) {
+            const map = {
+                'auth/invalid-credential': 'Неверный email или пароль',
+                'auth/user-not-found': 'Пользователь не найден',
+                'auth/wrong-password': 'Неверный пароль',
+                'auth/too-many-requests': 'Слишком много попыток. Попробуйте позже',
+                'auth/network-request-failed': 'Нет подключения к интернету'
+            };
+            setError($('adminError'), map[err.code] || `Ошибка входа: ${err.message}`);
+            setBusy($('adminSubmit'), false);
+        }
+    });
+
+    // Сотрудник: только PIN
+    $('employeeForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const pin = $('employeePin').value.trim();
+        if (!/^\d{3,6}$/.test(pin)) {
+            setError($('employeeError'), 'PIN — это 3–6 цифр');
+            return;
+        }
+        setError($('employeeError'), '');
+        setBusy($('employeeSubmit'), true, 'Проверка…');
+        try {
+            const snap = await getDocs(query(collection(db, 'salaryEmployees'), where('pin', '==', pin)));
+            if (snap.empty) {
+                setError($('employeeError'), 'Неверный PIN-код');
+                return;
+            }
+            if (snap.size > 1) {
+                setError($('employeeError'), 'Этот PIN используется несколькими сотрудниками. Обратитесь к администратору.');
+                return;
+            }
+            const docSnap = snap.docs[0];
+            const emp = { id: docSnap.id, ...docSnap.data() };
+            if (emp.approved === false) {
+                setError($('employeeError'), 'Заявка ещё не одобрена администратором');
+                return;
+            }
+            employeeSession = { id: emp.id, name: emp.name || 'Сотрудник', pin, ts: Date.now() };
+            localStorage.setItem(SESSION_KEY, JSON.stringify(employeeSession));
+            localStorage.setItem('selectedEmployeeId', emp.id);
+            window.MobileApp?.refreshDeviceToken?.();
+            location.href = 'employee-view.html';
+        } catch (err) {
+            console.error('PIN login error:', err);
+            setError($('employeeError'), `Ошибка входа: ${err.message}`);
+        } finally {
+            setBusy($('employeeSubmit'), false);
+        }
+    });
+
+    // Регистрация сотрудника: заявка на одобрение
+    $('registerForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = $('regName').value.trim();
+        const phone = $('regPhone').value.trim();
+        const pin = $('regPin').value.trim();
+        const pin2 = $('regPin2').value.trim();
+        if (name.length < 2) {
+            setError($('registerError'), 'Укажите ФИО');
+            return;
+        }
+        if (!/^\d{3,6}$/.test(pin)) {
+            setError($('registerError'), 'PIN — это 3–6 цифр');
+            return;
+        }
+        if (pin !== pin2) {
+            setError($('registerError'), 'PIN-коды не совпадают');
+            return;
+        }
+        setError($('registerError'), '');
+        setBusy($('registerSubmit'), true, 'Отправка…');
+        try {
+            const dup = await getDocs(query(collection(db, 'salaryEmployees'), where('pin', '==', pin)));
+            if (!dup.empty) {
+                setError($('registerError'), 'Такой PIN уже занят. Придумайте другой.');
+                return;
+            }
+            await addDoc(collection(db, 'salaryEmployees'), {
+                name,
+                phone,
+                pin,
+                approved: false,
+                source: 'mobile',
+                createdAt: new Date().toISOString()
+            });
+            try {
+                await addDoc(collection(db, 'notifications'), {
+                    audience: 'admin',
+                    type: 'registration',
+                    title: 'Новая заявка на регистрацию',
+                    body: `${name}${phone ? ' · ' + phone : ''} просит доступ`,
+                    url: 'index.html',
+                    read: false,
+                    createdAt: new Date().toISOString()
+                });
+            } catch (notifyErr) {
+                console.warn('Не удалось создать уведомление:', notifyErr);
+            }
+            $('registerForm').reset();
+            showScreen('successScreen');
+        } catch (err) {
+            console.error('Registration error:', err);
+            setError($('registerError'), `Не удалось отправить заявку: ${err.message}`);
+        } finally {
+            setBusy($('registerSubmit'), false);
+        }
+    });
+
+    onAuthStateChanged(auth, (user) => {
+        currentAdmin = user;
+        renderSession();
+    });
+
+    renderSession();
+
+    // Если пришли по прямой ссылке ?role=employee / ?role=admin
+    const role = new URLSearchParams(location.search).get('role');
+    if (role === 'employee') showScreen('employeeScreen');
+    else if (role === 'admin') showScreen('adminScreen');
+    else showScreen('roleScreen');
+
+    // Обработка системной кнопки «Назад» внутри экранов входа
+    window.__mobileBack = function () {
+        const visible = (id) => !$(id).classList.contains('hidden');
+        if (visible('successScreen') || visible('registerScreen') || visible('employeeScreen')) {
+            showScreen('employeeScreen');
+            return true;
+        }
+        if (visible('adminScreen')) {
+            showScreen('roleScreen');
+            return true;
+        }
+        if (visible('roleScreen')) return false;
+        showScreen('roleScreen');
+        return true;
+    };
+</script>
+<script type="module" src="mobile-native.js"></script>
+</body>
+</html>

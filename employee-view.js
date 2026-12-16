@@ -17,11 +17,33 @@ import { calculateDayHoursFromLogs } from './modules/attendance.js';
 import { getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261211';
 import { getAdjustmentTotals, normalizeAdjustments, RETOUCH_DEFAULT_RATE } from './modules/adjustments.js';
 import { canReportLayouts, getRoleByKey } from './modules/roles.js';
+import { createNotification } from './modules/notifications.js';
+import { initNotificationCenter } from './modules/notification-center.js';
 
 const { db, doc, getDoc, setDoc, collection, query, where, getDocs, addDoc } = window;
 
 const urlParams = new URLSearchParams(window.location.search);
-const EMPLOYEE_ID = urlParams.get('id');
+const ADMIN_PREVIEW = urlParams.get('admin') === '1';
+const SESSION_KEY = 'employeeSession';
+
+function readEmployeeSession() {
+    try {
+        const raw = localStorage.getItem(SESSION_KEY);
+        return raw ? JSON.parse(raw) : null;
+    } catch {
+        return null;
+    }
+}
+
+const employeeSession = readEmployeeSession();
+const requestedId = urlParams.get('id');
+// Сотрудник всегда смотрит только свой ID. Админ может открыть любого через ?admin=1.
+let EMPLOYEE_ID = ADMIN_PREVIEW ? requestedId : (employeeSession?.id || null);
+
+if (!EMPLOYEE_ID) {
+    location.replace('mobile.html?role=employee');
+    throw new Error('No employee session');
+}
 
 // ★ Кому кол-во макетов автоматически подставляется из «Аналитики заказов»
 // (Firestore: madeLayouts/<Bitrix ID>). Ключ — ID сотрудника в timetable.
@@ -47,14 +69,27 @@ function getMadeLayoutsSource() {
         : null;
 }
 
-if (!EMPLOYEE_ID) {
-    document.body.innerHTML = `
-        <div style="padding:50px;text-align:center;color:var(--red);">
-            <h1>❌ Ошибка!</h1>
-            <p>Не указан ID сотрудника.</p>
-        </div>
-    `;
-    throw new Error('No employee ID');
+// Выход из аккаунта сотрудника
+function logoutEmployee() {
+    localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem('selectedEmployeeId');
+    location.replace('mobile.html?role=employee');
+}
+document.getElementById('employeeLogout')?.addEventListener('click', logoutEmployee);
+
+// Админ открыл карточку сотрудника на просмотр — даём вернуться в панель
+if (ADMIN_PREVIEW) {
+    const logoutBtn = document.getElementById('employeeLogout');
+    if (logoutBtn) logoutBtn.style.display = 'none';
+    const chips = document.querySelector('header .chips');
+    if (chips) {
+        const back = document.createElement('a');
+        back.href = 'admin-dashboard.html';
+        back.className = 'chip';
+        back.textContent = '← Назад в панель';
+        back.style.cssText = 'cursor:pointer;color:var(--amber2);border-color:rgba(255,181,46,.4);background:rgba(255,181,46,.1);font-family:var(--mono);text-decoration:none;';
+        chips.prepend(back);
+    }
 }
 
 // ============================================
@@ -212,6 +247,18 @@ async function loadEmployeeInfo() {
         const d = await getDoc(doc(db, 'salaryEmployees', EMPLOYEE_ID));
         if (d.exists()) {
             const data = d.data();
+            if (!ADMIN_PREVIEW) {
+                if (data.approved === false) {
+                    localStorage.removeItem(SESSION_KEY);
+                    location.replace('mobile.html?role=employee');
+                    return;
+                }
+                if (employeeSession?.pin && data.pin && String(data.pin) !== String(employeeSession.pin)) {
+                    localStorage.removeItem(SESSION_KEY);
+                    location.replace('mobile.html?role=employee');
+                    return;
+                }
+            }
             employeeName = data.name || 'Сотрудник';
             const badge = document.getElementById('userBadge');
             const nameEl = document.getElementById('userName');
@@ -1294,6 +1341,7 @@ async function refreshWeek() {
 async function init() {
     console.log('🚀 employee-view init. EMPLOYEE_ID:', EMPLOYEE_ID);
     await loadEmployeeInfo();
+    if (!ADMIN_PREVIEW) initNotificationCenter({ audience: 'employee', employeeId: EMPLOYEE_ID });
     await loadSettings();
     await loadAttendance();
     buildUI();
@@ -1628,6 +1676,15 @@ async function confirmSalaryRequest() {
 
         console.log('✅ Запрос на ЗП отправлен. К выплате:', safeNetPay);
 
+        // Уведомление администратору о запросе зарплаты
+        createNotification({
+            audience: 'admin',
+            type: 'salary_request',
+            title: 'Запрос зарплаты',
+            body: `${employeeName}: ${safeNetPay.toLocaleString('ru-RU')} ₽ за ${weekRange}.`,
+            url: 'admin-dashboard.html'
+        });
+
         // 2. ★ ЕДИНСТВЕННЫЙ вызов отправки в Битрикс
         try {
             await sendBitrixSalaryRequestNotification({
@@ -1927,6 +1984,14 @@ async function submitAdvanceRequest() {
         });
 
         console.log('✅ Запрос на аванс отправлен');
+
+        createNotification({
+            audience: 'admin',
+            type: 'advance_request',
+            title: 'Запрос аванса',
+            body: `${employeeName}: ${Number(amount).toLocaleString('ru-RU')} ₽${comment ? ' · ' + comment : ''}.`,
+            url: 'admin-dashboard.html'
+        });
 
         try {
             await sendBitrixAdvanceRequestNotification({
