@@ -704,8 +704,8 @@ function buildUI() {
         div.className = 'day-time-item';
         div.innerHTML = `
             <span class="day-label">${n}</span>
-            <input type="time" class="time-start" disabled>
-            <input type="time" class="time-end" disabled>
+            <span class="time-box time-start"></span>
+            <span class="time-box time-end"></span>
             <span class="time-hours">⏱ <strong>0</strong> ч</span>
             <span class="time-from-attendance" style="font-size:.45rem;color:var(--teal);font-family:var(--mono);margin-top:1px;display:none;"></span>
         `;
@@ -758,8 +758,8 @@ function updateTimeInputs() {
         const plannedHrs = Number(hours[i]) || 0;
 
         if (isWorkDay && plannedHrs > 0) {
-            startInput.value = workStart[i] || '';
-            endInput.value = workEnd[i] || '';
+            startInput.textContent = workStart[i] || '';
+            endInput.textContent = workEnd[i] || '';
             hoursDisplay.textContent = formatHours(plannedHrs);
 
             if (daySource[i] === 'admin' && !attDisplay.textContent) {
@@ -780,8 +780,8 @@ function updateTimeInputs() {
                 item.classList.add('sunday-bonus-day');
             }
         } else {
-            startInput.value = '';
-            endInput.value = '';
+            startInput.textContent = '';
+            endInput.textContent = '';
             hoursDisplay.textContent = '0';
             if (daySource[i] === 'admin') {
                 attDisplay.textContent = '🔒 отменён админом';
