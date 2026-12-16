@@ -136,7 +136,7 @@
 
         .day-time-group {
             display: grid;
-            grid-template-columns: repeat(7, 1fr);
+            grid-template-columns: repeat(7, minmax(0, 1fr));
             gap: 4px;
             margin-bottom: 8px;
         }
@@ -149,6 +149,7 @@
             border-radius: 6px;
             background: rgba(255,255,255,.03);
             border: 1px solid var(--line);
+            min-width: 0;
         }
         .day-time-item .day-label {
             font-size: .55rem;
@@ -158,6 +159,7 @@
         }
         .day-time-item input[type="time"] {
             width: 100%;
+            min-width: 0;
             font-family: var(--mono);
             font-size: .55rem;
             color: var(--txt);
@@ -184,11 +186,11 @@
             color: var(--amber2);
         }
         @media (max-width: 768px) {
-            .day-time-group { grid-template-columns: repeat(7, 1fr); gap: 3px; }
+            .day-time-group { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
             .day-time-item input[type="time"] { font-size: .5rem; padding: 1px 1px; }
         }
         @media (max-width: 480px) {
-            .day-time-group { grid-template-columns: repeat(7, 1fr); gap: 2px; }
+            .day-time-group { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
             .day-time-item .day-label { font-size: .45rem; }
             .day-time-item input[type="time"] { font-size: .45rem; }
             .day-time-item .time-hours { font-size: .4rem; }
@@ -726,6 +728,20 @@
     color: var(--teal);
     line-height: 1;
 }
+
+        /* Мобильная шапка: фиксированные «Расписание» и бейдж не перекрывают заголовок */
+        @media (min-width: 1025px) {
+            .wrap { padding-top: 82px; }
+        }
+        @media (max-width: 1024px) {
+            .wrap { padding-top: 76px; }
+        }
+        @media (max-width: 768px) {
+            .wrap { padding-top: 66px; }
+        }
+        @media (max-width: 480px) {
+            .wrap { padding-top: 58px; }
+        }
     </style>
 
     <!-- ============================================ -->

@@ -50,8 +50,9 @@ h1 em{font-style:normal;color:var(--amber)}
 .chip:hover{border-color:var(--amber);transform:translateX(-3px)}
 .chip i{width:8px;height:8px;border-radius:50%;flex:none}
 
-.grid{display:grid;grid-template-columns:1.05fr .95fr;gap:30px;align-items:start}
-@media(max-width:940px){.grid{grid-template-columns:1fr}.chips{flex-direction:row;flex-wrap:wrap;align-items:flex-start}}
+.grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:30px;align-items:start}
+.grid > *{min-width:0}
+@media(max-width:940px){.grid{grid-template-columns:minmax(0,1fr)}.chips{flex-direction:row;flex-wrap:wrap;align-items:flex-start}}
 
 .panel{background:linear-gradient(180deg,var(--card),var(--card2));border:1px solid var(--line);
   border-radius:14px;padding:26px;animation:rise .6s .15s both}
@@ -73,7 +74,7 @@ h1 em{font-style:normal;color:var(--amber)}
 .f-label{font-weight:600;font-size:.95rem}
 .f-hint{font-family:var(--mono);font-size:.74rem;color:var(--mut)}
 
-.days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-bottom:14px}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-bottom:14px}
 .day{border:1px solid var(--line);background:rgba(255,255,255,.02);border-radius:9px;
   padding:8px 2px 6px;text-align:center;cursor:pointer;color:var(--mut);
   transition:transform .15s, background .2s, border-color .2s, color .2s;font-family:var(--mono)}
@@ -84,7 +85,7 @@ h1 em{font-style:normal;color:var(--amber)}
 .day.on.extra{background:linear-gradient(180deg,var(--amber2),var(--amber));border-color:#c98a12;color:#241d10}
 .day:active{transform:scale(.95)}
 
-.day-hours{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-bottom:12px}
+.day-hours{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-bottom:12px}
 .day-hours .dh-item{display:flex;flex-direction:column;align-items:center;gap:2px}
 .day-hours .dh-item label{font-size:.55rem;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
 .day-hours .dh-item input{width:100%;font-family:var(--mono);font-size:.75rem;color:var(--txt);
@@ -212,7 +213,7 @@ footer{margin-top:64px;text-align:center;color:var(--mut);font-family:var(--mono
 /* Планшеты и маленькие ноутбуки */
 @media(max-width:1024px){
   .grid{
-      grid-template-columns:1fr;
+      grid-template-columns:minmax(0,1fr);
       gap:20px;
   }
   .wrap{
@@ -247,7 +248,7 @@ footer{margin-top:64px;text-align:center;color:var(--mut);font-family:var(--mono
       background-size:14px 8px;
   }
   .day-time-group{
-      grid-template-columns:repeat(7,1fr);
+      grid-template-columns:repeat(7,minmax(0,1fr));
       gap:4px;
   }
   .day-time-item{
