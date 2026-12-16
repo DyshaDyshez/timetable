@@ -104,15 +104,31 @@ if (isNative) {
     // Кнопка «Назад» Android
     try {
         plugins.App?.addListener?.('backButton', ({ canGoBack }) => {
-            const loginPage = /mobile\.html(\?|$)/.test(location.pathname + location.search);
+            const qs = location.search || '';
+            const loginPage = /mobile\.html(\?|$)/.test(location.pathname + qs);
+            const mainEmployeePage = /employee-view\.html$/.test(location.pathname)
+                && !/(?:[?&])admin=1(?:&|$)/.test(qs);
+            const mainAdminPage = /admin-dashboard\.html$/.test(location.pathname);
+
             // Сначала внутренняя навигация экранов входа
             if (typeof window.__mobileBack === 'function' && window.__mobileBack()) return;
-            const modal = document.querySelector('.modal-overlay.active, .modal.active, .schedule-modal.active, .salary-modal.active');
+
+            // Закрываем открытые модалки/шторки, не уходя со страницы
+            const picker = document.querySelector('.day-picker');
+            if (picker) { picker.remove(); return; }
+            const modal = document.querySelector('.modal-overlay.active, .modal.active, .schedule-modal.active, .salary-modal.active, .salary-modal-overlay.active, .nc-overlay.open');
             if (modal) {
-                const close = modal.querySelector('.modal-close, .schedule-close, [data-close], .close');
+                const close = modal.querySelector('.modal-close, .schedule-close, [data-close], .close, .nc-close, .salary-modal-btn.cancel');
                 if (close) { close.click(); return; }
             }
-            if (canGoBack && !loginPage) history.back();
+
+            // С главных страниц после входа «Назад» закрывает приложение,
+            // а не возвращает на экран входа админ/сотрудник.
+            if (loginPage || mainEmployeePage || mainAdminPage) {
+                plugins.App?.exitApp?.();
+                return;
+            }
+            if (canGoBack) history.back();
             else plugins.App?.exitApp?.();
         });
     } catch {}

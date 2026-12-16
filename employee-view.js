@@ -73,6 +73,7 @@ function getMadeLayoutsSource() {
 async function logoutEmployee() {
     localStorage.removeItem(SESSION_KEY);
     localStorage.removeItem('selectedEmployeeId');
+    try { localStorage.removeItem(VIEW_CACHE_KEY); } catch {}
     try { await window.MobileApp?.refreshDeviceToken?.(); } catch {}
     location.replace('mobile.html?role=employee');
 }
@@ -122,9 +123,82 @@ let allEmployees = [];
 let scheduleData = {};
 let employeesAttendance = {};
 let attendanceCacheLoaded = false;
+let currentWeekKey = null;
+let currentWeekDoc = null;
+let pendingRequestForWeek = false;
+let activeAdvances = [];
+let activeAdvanceTotal = 0;
+let isRefreshingAll = false;
+let weekRefreshSeq = 0;
+let lastRefreshStartedAt = 0;
 
 const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const FULL_DAY_NAMES = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+
+// ============================================
+// КЭШ ОСНОВНОЙ ИНФОРМАЦИИ (localStorage)
+// Страница сразу рисуется из кэша, затем тихо обновляется из Firestore.
+// ============================================
+const VIEW_CACHE_KEY = `employeeViewCache:v2:${EMPLOYEE_ID}`;
+
+function defaultViewCache() {
+    return {
+        v: 2,
+        employeeId: EMPLOYEE_ID,
+        updatedAt: 0,
+        employeeName: '',
+        settings: null,
+        attendance: null,
+        advances: null,
+        weeks: {}
+    };
+}
+
+function loadViewCache() {
+    try {
+        const raw = localStorage.getItem(VIEW_CACHE_KEY);
+        if (!raw) return defaultViewCache();
+        const parsed = JSON.parse(raw);
+        if (!parsed || parsed.v !== 2 || parsed.employeeId !== EMPLOYEE_ID) return defaultViewCache();
+        if (!parsed.weeks || typeof parsed.weeks !== 'object') parsed.weeks = {};
+        return parsed;
+    } catch (e) {
+        console.warn('Не удалось прочитать кэш employee-view:', e);
+        return defaultViewCache();
+    }
+}
+
+let viewCache = loadViewCache();
+
+function saveViewCache() {
+    try {
+        viewCache.v = 2;
+        viewCache.employeeId = EMPLOYEE_ID;
+        viewCache.updatedAt = Date.now();
+        localStorage.setItem(VIEW_CACHE_KEY, JSON.stringify(viewCache));
+    } catch (e) {
+        console.warn('Не удалось сохранить кэш employee-view:', e);
+    }
+}
+
+function cacheCurrentWeek() {
+    if (!currentWeekKey || !currentData) return;
+    viewCache.weeks[currentWeekKey] = {
+        weekDoc: currentWeekDoc,
+        adjustmentsRaw: currentAdjustmentsRaw,
+        paidRequest: currentPaidRequest,
+        pendingRequest: pendingRequestForWeek === true,
+        layoutsSource: currentLayoutsSource || 'manual',
+        savedAt: Date.now()
+    };
+    // Держим в кэше только 8 последних недель
+    const keys = Object.keys(viewCache.weeks);
+    if (keys.length > 8) {
+        keys.sort();
+        keys.slice(0, keys.length - 8).forEach((k) => delete viewCache.weeks[k]);
+    }
+    saveViewCache();
+}
 
 // ============================================
 // УТИЛИТЫ
@@ -243,6 +317,18 @@ function isTodayDate(dateStr) {
 // ============================================
 // ЗАГРУЗКА
 // ============================================
+function renderEmployeeBadge() {
+    if (!employeeName) return;
+    const badge = document.getElementById('userBadge');
+    const nameEl = document.getElementById('userName');
+    const avatarEl = document.getElementById('userAvatar');
+    const idLabelEl = document.getElementById('userIdLabel');
+    if (badge) { badge.style.display = 'flex'; badge.title = `ID: ${EMPLOYEE_ID}`; }
+    if (nameEl) nameEl.textContent = employeeName;
+    if (avatarEl) avatarEl.textContent = employeeName.charAt(0).toUpperCase();
+    if (idLabelEl) idLabelEl.textContent = `ID: ${EMPLOYEE_ID.substring(0, 8)}...`;
+}
+
 async function loadEmployeeInfo() {
     try {
         const d = await getDoc(doc(db, 'salaryEmployees', EMPLOYEE_ID));
@@ -252,56 +338,68 @@ async function loadEmployeeInfo() {
                 if (data.approved === false) {
                     localStorage.removeItem(SESSION_KEY);
                     location.replace('mobile.html?role=employee');
-                    return;
+                    return false;
                 }
                 if (employeeSession?.pin && data.pin && String(data.pin) !== String(employeeSession.pin)) {
                     localStorage.removeItem(SESSION_KEY);
                     location.replace('mobile.html?role=employee');
-                    return;
+                    return false;
                 }
             }
             employeeName = data.name || 'Сотрудник';
-            const badge = document.getElementById('userBadge');
-            const nameEl = document.getElementById('userName');
-            const avatarEl = document.getElementById('userAvatar');
-            const idLabelEl = document.getElementById('userIdLabel');
-            if (badge) { badge.style.display = 'flex'; badge.title = `ID: ${EMPLOYEE_ID}`; }
-            if (nameEl) nameEl.textContent = employeeName;
-            if (avatarEl) avatarEl.textContent = employeeName.charAt(0).toUpperCase();
-            if (idLabelEl) idLabelEl.textContent = `ID: ${EMPLOYEE_ID.substring(0, 8)}...`;
+            viewCache.employeeName = employeeName;
+            renderEmployeeBadge();
+            saveViewCache();
         }
-    } catch (e) { console.warn(e); }
+        return true;
+    } catch (e) {
+        console.warn(e);
+        // При ошибке сети оставляем кэшированные данные на экране
+        return true;
+    }
+}
+
+function updateSettingsInputs() {
+    const ids = ['rDay','rExtra','rOt1','rOt2','otLimit'];
+    ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = settings[id];
+    });
+}
+
+function applySettingsData(data) {
+    settings = {
+        payType: data.payType || 'daily',
+        hourlyRate: data.hourlyRate || 0,
+        rDay: data.rDay || 3000,
+        rExtra: data.rExtra || 3500,
+        rOt1: data.rOt1 || 400,
+        rOt2: data.rOt2 || 800,
+        otLimit: data.otLimit || 5,
+        hpd: data.hpd || 8,
+        sundayBonusEnabled: data.sundayBonusEnabled === true,
+        sundayBonusAmount: data.sundayBonusAmount || 1000,
+        deductRate: data.deductRate !== undefined && data.deductRate !== null && data.deductRate !== ''
+            ? Number(data.deductRate)
+            : undefined,
+        deductionDisabled: data.deductionDisabled === true,
+        role: data.role || ''
+    };
 }
 
 async function loadSettings() {
     try {
         const d = await getDoc(doc(db, 'salarySettings', EMPLOYEE_ID));
         if (d.exists()) {
-            const data = d.data();
-            settings = {
-                payType: data.payType || 'daily',
-                hourlyRate: data.hourlyRate || 0,
-                rDay: data.rDay || 3000,
-                rExtra: data.rExtra || 3500,
-                rOt1: data.rOt1 || 400,
-                rOt2: data.rOt2 || 800,
-                otLimit: data.otLimit || 5,
-                hpd: data.hpd || 8,
-                sundayBonusEnabled: data.sundayBonusEnabled === true,
-                sundayBonusAmount: data.sundayBonusAmount || 1000,
-                deductRate: data.deductRate !== undefined && data.deductRate !== null && data.deductRate !== ''
-                    ? Number(data.deductRate)
-                    : undefined,
-                deductionDisabled: data.deductionDisabled === true,
-                role: data.role || ''
-            };
+            applySettingsData(d.data());
+        } else {
+            applySettingsData({});
         }
-        const ids = ['rDay','rExtra','rOt1','rOt2','otLimit'];
-        ids.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.value = settings[id];
-        });
-    } catch (e) { console.warn(e); }
+        updateSettingsInputs();
+        viewCache.settings = settings;
+        saveViewCache();
+        return true;
+    } catch (e) { console.warn(e); return false; }
 }
 
 async function loadAttendance() {
@@ -315,49 +413,44 @@ async function loadAttendance() {
             if (!allAttendance[date]) allAttendance[date] = [];
             allAttendance[date].push({ id: d.id, ...data });
         });
+        viewCache.attendance = allAttendance;
+        saveViewCache();
+        return true;
     } catch (e) {
         console.error(e);
-        allAttendance = {};
+        // Не затираем кэш при ошибке сети — показываем последние сохранённые данные
+        return false;
     }
 }
 
-async function loadWeekFromDB(weekKey) {
-    try {
-        const d = await getDoc(doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`));
-        if (!d.exists()) return null;
-        return { id: d.id, ...d.data() };
-    } catch (e) { return null; }
-}
-
-async function loadWeekAdjustments(weekKey) {
-    try {
-        const d = await getDoc(doc(db, 'salaryAdjustments', `${EMPLOYEE_ID}_${weekKey}`));
-        currentAdjustmentsRaw = d.exists() ? d.data() : null;
-        currentAdjustments = normalizeAdjustments(currentAdjustmentsRaw || {});
-    } catch (e) {
-        console.warn('Не удалось загрузить вычеты/надбавки:', e);
-        currentAdjustmentsRaw = null;
-        currentAdjustments = normalizeAdjustments({});
-    }
-}
-
-async function loadPaidRequest(weekKey) {
-    try {
-        const q = query(
+async function fetchWeekBundle(weekKey) {
+    const [weekSnap, adjSnap, paidSnap, pendingSnap] = await Promise.all([
+        getDoc(doc(db, 'salaryWeeks', `${EMPLOYEE_ID}_${weekKey}`)),
+        getDoc(doc(db, 'salaryAdjustments', `${EMPLOYEE_ID}_${weekKey}`)),
+        getDocs(query(
             collection(db, 'salaryRequests'),
             where('employeeId', '==', EMPLOYEE_ID),
             where('weekKey', '==', weekKey),
             where('status', '==', 'paid')
-        );
-        const snap = await getDocs(q);
-        const paidRequests = [];
-        snap.forEach(d => paidRequests.push({ id: d.id, ...d.data() }));
-        paidRequests.sort((a, b) => String(b.paidAt || '').localeCompare(String(a.paidAt || '')));
-        currentPaidRequest = paidRequests[0] || null;
-    } catch (e) {
-        console.warn('Не удалось загрузить информацию о выплате:', e);
-        currentPaidRequest = null;
-    }
+        )),
+        getDocs(query(
+            collection(db, 'salaryRequests'),
+            where('employeeId', '==', EMPLOYEE_ID),
+            where('weekKey', '==', weekKey),
+            where('status', '==', 'pending')
+        ))
+    ]);
+    const dbWeek = weekSnap.exists() ? { id: weekSnap.id, ...weekSnap.data() } : null;
+    const adjustmentsRaw = adjSnap.exists() ? adjSnap.data() : null;
+    const paidRequests = [];
+    paidSnap.forEach(d => paidRequests.push({ id: d.id, ...d.data() }));
+    paidRequests.sort((a, b) => String(b.paidAt || '').localeCompare(String(a.paidAt || '')));
+    return {
+        dbWeek,
+        adjustmentsRaw,
+        paidRequest: paidRequests[0] || null,
+        pendingRequest: !pendingSnap.empty
+    };
 }
 
 // ============================================
@@ -611,6 +704,7 @@ async function saveLayoutsCount() {
         currentLayoutsSource = 'manual';
 
         await update();
+        cacheCurrentWeek();
         showToast('✅ Количество макетов сохранено');
     } catch (e) {
         console.error('Не удалось сохранить количество макетов:', e);
@@ -621,9 +715,7 @@ async function saveLayoutsCount() {
 // ============================================
 // ★ ГЛАВНАЯ: смешивание по дням
 // ============================================
-async function getWeekData(weekKey, weekDates) {
-    const dbWeek = await loadWeekFromDB(weekKey);
-
+function buildWeekData(dbWeek, weekDates) {
     const adminEditedDays = dbWeek?.adminEditedDays || null;
     const adminHours = dbWeek?.hours || null;
     const adminWorkStart = dbWeek?.workStart || null;
@@ -796,7 +888,7 @@ function updateTimeInputs() {
     });
 }
 
-async function update() {
+function update() {
     if (!currentData) return;
     const dates = getWeekDatesUTC(currentWeekOffset);
     const weekKey = getWeekKeyUTC(dates[0]);
@@ -900,22 +992,9 @@ async function update() {
         : 0;
     const netBeforeAdvance = Math.max(0, grossTotal - percentDeduction - adjustmentTotals.deductionsTotal);
 
-    // ★ Загружаем активный аванс ДО отрисовки строк и финальной суммы
+    // ★ Активный аванс берём из уже загруженного состояния/кэша (без запроса к Firestore)
     const advanceBlock = document.getElementById('advanceBlock');
-    let activeAdvance = 0;
-    try {
-        const advQ = query(
-            collection(db, 'salaryAdvances'),
-            where('employeeId', '==', EMPLOYEE_ID),
-            where('status', '==', 'active')
-        );
-        const advSnap = await getDocs(advQ);
-        advSnap.forEach(d => {
-            const data = d.data();
-            const rem = data.remainingAmount !== undefined ? data.remainingAmount : data.amount;
-            activeAdvance += Number(rem) || 0;
-        });
-    } catch (e) {}
+    const activeAdvance = activeAdvanceTotal;
 
     if (activeAdvance > 0) {
         if (advanceBlock) {
@@ -1324,27 +1403,144 @@ async function saveDayStatus(employeeId, weekKey, dayIndex, status) {
 // ============================================
 // НАВИГАЦИЯ
 // ============================================
+function applyWeekBundle(weekKey, dates, bundle) {
+    const safe = bundle || {};
+    currentWeekKey = weekKey;
+    currentWeekDoc = safe.weekDoc || null;
+    currentAdjustmentsRaw = safe.adjustmentsRaw || null;
+    currentAdjustments = normalizeAdjustments(currentAdjustmentsRaw || {});
+    currentPaidRequest = safe.paidRequest || null;
+    pendingRequestForWeek = safe.pendingRequest === true;
+    currentLayoutsSource = safe.layoutsSource || 'manual';
+    currentData = buildWeekData(currentWeekDoc, dates);
+}
+
 async function refreshWeek() {
     const dates = getWeekDatesUTC(currentWeekOffset);
     const weekKey = getWeekKeyUTC(dates[0]);
     const mondayStr = getUTCDateStr(dates[0]);
+    const seq = ++weekRefreshSeq;
     updateWeekLabel(dates);
-    currentData = await getWeekData(weekKey, dates);
-    await Promise.all([
-        loadWeekAdjustments(weekKey),
-        loadPaidRequest(weekKey)
-    ]);
-    await syncMadeLayoutsForWeek(weekKey, mondayStr);
-    await update();
-    await checkExistingRequest();
+
+    // Мгновенно рисуем кэш недели (если есть), не дожидаясь Firestore
+    const cached = viewCache.weeks?.[weekKey];
+    if (cached) {
+        applyWeekBundle(weekKey, dates, cached);
+        update();
+        applyPendingRequestState();
+    }
+
+    let bundle = null;
+    try {
+        bundle = await fetchWeekBundle(weekKey);
+    } catch (e) {
+        console.warn('Не удалось обновить неделю:', e);
+    }
+    if (seq !== weekRefreshSeq) return;
+
+    if (bundle) {
+        applyWeekBundle(weekKey, dates, { ...bundle, layoutsSource: 'manual' });
+        await syncMadeLayoutsForWeek(weekKey, mondayStr);
+        if (seq !== weekRefreshSeq) return;
+        update();
+        applyPendingRequestState();
+        cacheCurrentWeek();
+    } else if (!cached) {
+        // Нет ни сети, ни кэша — показываем неделю по доступным отметкам
+        applyWeekBundle(weekKey, dates, { layoutsSource: 'manual' });
+        update();
+        applyPendingRequestState();
+    }
+}
+
+const AUTO_REFRESH_MIN_GAP = 1500;
+
+async function refreshAll({ force = false } = {}) {
+    if (isRefreshingAll) return;
+    const now = Date.now();
+    if (force && now - lastRefreshStartedAt < AUTO_REFRESH_MIN_GAP) return;
+    if (!force && (document.visibilityState === 'hidden' || now - lastRefreshStartedAt < 5000)) return;
+
+    isRefreshingAll = true;
+    lastRefreshStartedAt = now;
+    try {
+        const [employeeOk] = await Promise.all([
+            loadEmployeeInfo(),
+            loadSettings(),
+            loadAttendance(),
+            loadMyAdvances()
+        ]);
+        if (employeeOk === false) return; // сессия недействительна — уже перенаправляем на вход
+        renderRoleChip();
+        await refreshWeek();
+    } catch (e) {
+        console.warn('Ошибка автообновления employee-view:', e);
+    } finally {
+        isRefreshingAll = false;
+    }
+}
+
+function setupAutoRefresh() {
+    const trigger = () => {
+        if (document.visibilityState === 'hidden') return;
+        refreshAll({ force: true });
+    };
+
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) trigger();
+    });
+    window.addEventListener('pageshow', (e) => {
+        if (e.persisted) trigger();
+    });
+    window.addEventListener('online', trigger);
+
+    try {
+        const Cap = window.Capacitor;
+        if (Cap?.isNativePlatform?.()) {
+            Cap.Plugins?.App?.addListener?.('appStateChange', ({ isActive }) => {
+                if (isActive) trigger();
+            });
+        }
+    } catch (e) {}
+}
+
+function restoreCachedData() {
+    if (viewCache.employeeName) {
+        employeeName = viewCache.employeeName;
+        renderEmployeeBadge();
+    }
+    if (viewCache.settings && typeof viewCache.settings === 'object') {
+        settings = { ...settings, ...viewCache.settings };
+    }
+    updateSettingsInputs();
+
+    if (viewCache.attendance && typeof viewCache.attendance === 'object') {
+        allAttendance = viewCache.attendance;
+    }
+    if (Array.isArray(viewCache.advances)) {
+        setAdvances(viewCache.advances, { persist: false });
+    } else {
+        renderAdvancesBlock();
+    }
+
+    const dates = getWeekDatesUTC(currentWeekOffset);
+    const weekKey = getWeekKeyUTC(dates[0]);
+    const cachedWeek = viewCache.weeks?.[weekKey];
+    updateWeekLabel(dates);
+
+    if (cachedWeek) {
+        applyWeekBundle(weekKey, dates, cachedWeek);
+    } else {
+        applyWeekBundle(weekKey, dates, { layoutsSource: 'manual' });
+    }
+    update();
+    applyPendingRequestState();
 }
 
 async function init() {
     console.log('🚀 employee-view init. EMPLOYEE_ID:', EMPLOYEE_ID);
-    await loadEmployeeInfo();
     if (!ADMIN_PREVIEW) initNotificationCenter({ audience: 'employee', employeeId: EMPLOYEE_ID });
-    await loadSettings();
-    await loadAttendance();
+
     buildUI();
     renderRoleChip();
     initMinimap();
@@ -1358,8 +1554,9 @@ async function init() {
         layoutsInput.addEventListener('change', saveLayoutsCount);
     }
 
-    await refreshWeek();
-    await loadMyAdvances();
+    // ★ Сразу показываем кэш (имя, настройки, отметки, неделя, авансы), затем обновляем из сети
+    restoreCachedData();
+    renderRoleChip();
 
     document.getElementById('useAdvanceCheckbox')?.addEventListener('change', (e) => {
         useAdvanceInCalc = e.target.checked;
@@ -1409,6 +1606,11 @@ async function init() {
             showToast('✅ Сумма скопирована');
         }
     });
+
+    setupAutoRefresh();
+
+    // Автоматическое обновление при открытии страницы
+    await refreshAll({ force: true });
 
     console.log('✅ employee-view готов');
 }
@@ -1698,13 +1900,17 @@ async function confirmSalaryRequest() {
             console.warn('⚠️ Не удалось отправить в Битрикс:', bitrixError);
         }
 
-        // 3. Обновляем кнопку
+        // 3. Обновляем кнопку и кэш
         const mainBtn = document.getElementById('requestSalaryBtn');
         if (mainBtn) {
             mainBtn.textContent = '⏳ ЗП запрошена';
             mainBtn.style.background = 'var(--amber)';
             mainBtn.disabled = true;
             mainBtn.style.cursor = 'not-allowed';
+        }
+        if (weekKey === currentWeekKey) {
+            pendingRequestForWeek = true;
+            cacheCurrentWeek();
         }
 
         closeSalaryModal();
@@ -1846,37 +2052,22 @@ async function sendBitrixAdvanceRequestNotification({ employeeName, amount, comm
     }
 }
 
-async function checkExistingRequest() {
-    try {
-        const btn = document.getElementById('requestSalaryBtn');
-        if (!btn) return;
+function applyPendingRequestState(isPending = pendingRequestForWeek) {
+    const btn = document.getElementById('requestSalaryBtn');
+    if (!btn) return;
 
-        const dates = getWeekDatesUTC(currentWeekOffset);
-        const weekKey = getWeekKeyUTC(dates[0]);
-
-        const q = query(
-            collection(db, 'salaryRequests'),
-            where('employeeId', '==', EMPLOYEE_ID),
-            where('weekKey', '==', weekKey),
-            where('status', '==', 'pending')
-        );
-        const snap = await getDocs(q);
-
-        if (!snap.empty) {
-            btn.textContent = '⏳ ЗП запрошена';
-            btn.style.background = 'var(--amber)';
-            btn.disabled = true;
-            btn.style.opacity = '0.7';
-            btn.style.cursor = 'not-allowed';
-        } else {
-            btn.textContent = '💰 Запросить ЗП';
-            btn.style.background = 'var(--teal)';
-            btn.disabled = false;
-            btn.style.opacity = '1';
-            btn.style.cursor = 'pointer';
-        }
-    } catch (e) {
-        console.warn('Не удалось проверить запрос:', e);
+    if (isPending) {
+        btn.textContent = '⏳ ЗП запрошена';
+        btn.style.background = 'var(--amber)';
+        btn.disabled = true;
+        btn.style.opacity = '0.7';
+        btn.style.cursor = 'not-allowed';
+    } else {
+        btn.textContent = '💰 Запросить ЗП';
+        btn.style.background = 'var(--teal)';
+        btn.disabled = false;
+        btn.style.opacity = '1';
+        btn.style.cursor = 'pointer';
     }
 }
 
@@ -2026,12 +2217,81 @@ async function submitAdvanceRequest() {
 // ============================================
 // ★ ЗАГРУЗКА И ОТОБРАЖЕНИЕ АВАНСОВ
 // ============================================
-async function loadMyAdvances() {
+function computeAdvanceTotal(advances) {
+    return (advances || []).reduce((sum, adv) => {
+        const initial = Number(adv.amount) || 0;
+        const remaining = adv.remainingAmount !== undefined
+            ? (Number(adv.remainingAmount) || 0)
+            : initial;
+        return sum + remaining;
+    }, 0);
+}
+
+function setAdvances(advances, { persist = true } = {}) {
+    const list = Array.isArray(advances) ? advances.map(a => ({ ...a })) : [];
+    list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    activeAdvances = list;
+    activeAdvanceTotal = computeAdvanceTotal(list);
+    if (persist) {
+        viewCache.advances = list;
+        saveViewCache();
+    }
+    renderAdvancesBlock();
+}
+
+function renderAdvancesBlock() {
     const block = document.getElementById('myAdvancesBlock');
     const listEl = document.getElementById('advanceList');
     const totalEl = document.getElementById('totalAdvanceAmount');
     if (!block || !listEl || !totalEl) return;
 
+    if (!activeAdvances.length) {
+        block.style.display = 'none';
+        listEl.innerHTML = '';
+        totalEl.textContent = '0 ₽';
+        return;
+    }
+
+    let total = 0;
+    let html = '';
+
+    for (const adv of activeAdvances) {
+        const initial = Number(adv.amount) || 0;
+        const remaining = adv.remainingAmount !== undefined
+            ? (Number(adv.remainingAmount) || 0)
+            : initial;
+        total += remaining;
+
+        const date = adv.createdAt
+            ? new Date(adv.createdAt).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' })
+            : '—';
+        const comment = adv.comment || 'Без комментария';
+
+        // ★ Новый формат: не дублируем сумму, показываем «взят → остаток»
+        const isPartial = remaining < initial;
+        const label = isPartial
+            ? `Аванс (взят: ${initial.toLocaleString()} ₽) → остаток`
+            : `Аванс`;
+
+        html += `
+            <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: rgba(255,255,255,.03); border-radius: 6px; font-size: .85rem; gap: 8px;">
+                <div style="min-width:0;">
+                    <div style="font-weight: 600;">${label}</div>
+                    <div style="font-size: .7rem; color: var(--mut);">${date} · ${escapeHtml(comment)}</div>
+                </div>
+                <div style="font-weight: bold; color: var(--red); font-family: var(--mono); white-space: nowrap;">
+                    ${remaining.toLocaleString()} ₽
+                </div>
+            </div>
+        `;
+    }
+
+    listEl.innerHTML = html;
+    totalEl.textContent = total.toLocaleString() + ' ₽';
+    block.style.display = 'block';
+}
+
+async function loadMyAdvances() {
     try {
         const q = query(
             collection(db, 'salaryAdvances'),
@@ -2039,56 +2299,15 @@ async function loadMyAdvances() {
             where('status', '==', 'active')
         );
         const snap = await getDocs(q);
-
-        if (snap.empty) {
-            block.style.display = 'none';
-            return;
-        }
-
-        let total = 0;
-        let html = '';
-
         const advances = [];
         snap.forEach(d => advances.push({ id: d.id, ...d.data() }));
-        advances.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-        for (const adv of advances) {
-            const initial = Number(adv.amount) || 0;
-            const remaining = adv.remainingAmount !== undefined
-                ? (Number(adv.remainingAmount) || 0)
-                : initial;
-            total += remaining;
-
-            const date = adv.createdAt
-                ? new Date(adv.createdAt).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' })
-                : '—';
-            const comment = adv.comment || 'Без комментария';
-
-            // ★ Новый формат: не дублируем сумму, показываем «взят → остаток»
-            const isPartial = remaining < initial;
-            const label = isPartial
-                ? `Аванс (взят: ${initial.toLocaleString()} ₽) → остаток`
-                : `Аванс`;
-
-            html += `
-                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: rgba(255,255,255,.03); border-radius: 6px; font-size: .85rem; gap: 8px;">
-                    <div style="min-width:0;">
-                        <div style="font-weight: 600;">${label}</div>
-                        <div style="font-size: .7rem; color: var(--mut);">${date} · ${comment}</div>
-                    </div>
-                    <div style="font-weight: bold; color: var(--red); font-family: var(--mono); white-space: nowrap;">
-                        ${remaining.toLocaleString()} ₽
-                    </div>
-                </div>
-            `;
-        }
-
-        listEl.innerHTML = html;
-        totalEl.textContent = total.toLocaleString() + ' ₽';
-        block.style.display = 'block';
-
+        setAdvances(advances);
+        return true;
     } catch (error) {
         console.error('Ошибка загрузки авансов:', error);
+        // Не затираем кэш при ошибке сети — оставляем последние сохранённые авансы
+        renderAdvancesBlock();
+        return false;
     }
 }
 

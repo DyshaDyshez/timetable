@@ -377,11 +377,11 @@
 
     async function openCurrentSession() {
         if (currentAdmin) {
-            location.href = 'admin-dashboard.html';
+            location.replace('admin-dashboard.html');
             return;
         }
         if (employeeSession?.id) {
-            location.href = 'employee-view.html';
+            location.replace('employee-view.html');
             return;
         }
     }
@@ -431,7 +431,7 @@
         setBusy($('adminSubmit'), true, 'Вход…');
         try {
             await signInWithEmailAndPassword(auth, email, password);
-            location.href = 'admin-dashboard.html';
+            location.replace('admin-dashboard.html');
         } catch (err) {
             const map = {
                 'auth/invalid-credential': 'Неверный email или пароль',
@@ -475,7 +475,7 @@
             localStorage.setItem(SESSION_KEY, JSON.stringify(employeeSession));
             localStorage.setItem('selectedEmployeeId', emp.id);
             window.MobileApp?.refreshDeviceToken?.();
-            location.href = 'employee-view.html';
+            location.replace('employee-view.html');
         } catch (err) {
             console.error('PIN login error:', err);
             setError($('employeeError'), `Ошибка входа: ${err.message}`);
