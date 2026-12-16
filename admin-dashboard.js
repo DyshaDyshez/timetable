@@ -606,9 +606,14 @@ function renderSalary() {
         const { emp, hasRequest, requestData, noData, stats, sourceLabel, hasDed, netValue, grossTotal, adjustments, activeAdv, advReq } = row;
 
         if (noData) {
+            // ★ Даже если сотрудник не работал на этой неделе, настройки и страница сотрудника должны быть доступны
             tableHTML += `<tr>
                 <td class="col-employee">${emp.name || 'Без имени'}</td>
-                <td colspan="8" style="text-align:center;color:var(--mut);font-size:.8rem;">Нет данных</td>
+                <td colspan="7" style="text-align:center;color:var(--mut);font-size:.8rem;">Нет данных</td>
+                <td style="text-align:center;white-space:nowrap;">
+                    <button class="btn-sm ghost" onclick="window.showEmployeeSettings('${emp.id}')" title="Настройки и вычеты">⚙️</button>
+                    <button class="btn-sm ghost" onclick="window.openAsEmployee('${emp.id}')" title="Открыть страницу сотрудника" style="padding: 4px 8px;">👁️</button>
+                </td>
             </tr>`;
             continue;
         }
