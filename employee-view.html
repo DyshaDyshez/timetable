@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
     <title>Моя зарплата</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=20261216b">
     <style>
         .user-badge {
             position: fixed;
@@ -175,8 +175,12 @@
             outline: none;
         }
         .day-time-item input[type="time"]:disabled {
-            opacity: .3;
+            opacity: .45;
             cursor: not-allowed;
+        }
+        /* Компактное отображение времени на узких экранах: без стрелки-пикера */
+        .day-time-item input[type="time"]::-webkit-calendar-picker-indicator {
+            display: none;
         }
         .day-time-item .time-hours {
             font-size: .5rem;
