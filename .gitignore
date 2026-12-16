@@ -1,0 +1,7 @@
+# Firebase Functions dependencies
+functions/node_modules/
+
+# Local logs / OS files
+*.log
+Thumbs.db
+.DS_Store
