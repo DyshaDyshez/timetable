@@ -1358,8 +1358,8 @@
                     <!-- ★ Вычеты, надбавки, премии и ретушь от администратора -->
                     <div id="payrollExtraRows"></div>
 
-                    <!-- ★ Печатник: количество сделанных макетов (заполняет сотрудник).
-                         Показываем после вычета 20%, т.к. ретушь/макеты им не облагаются. -->
+                    <!-- ★ Ретушь/макеты и надбавки администратора не облагаются вычетом 20%,
+                         поэтому в расшифровке показываются после строки вычета. -->
                     <div class="row layouts-row" id="layoutsRow" style="display:none;">
                         <span class="lbl">🖨 Сделано макетов</span>
                         <input class="layouts-input" id="layoutsCountInput" type="number" min="0" step="1" inputmode="numeric" placeholder="0" aria-label="Сколько макетов сделано">
@@ -1651,7 +1651,7 @@
         
         console.log('✅ Firebase инициализирован');
     </script>
-    <script type="module" src="employee-view.js?v=20261216e"></script>
+    <script type="module" src="employee-view.js?v=20261219"></script>
     <script type="module" src="mobile-native.js"></script>
 </body>
 </html>

@@ -28,7 +28,7 @@ import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
 
 import { initAudit, logAction } from './modules/audit.js';
-import { DEDUCTION_EMPLOYEES, DEDUCTION_RATE, getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261211';
+import { DEDUCTION_EMPLOYEES, DEDUCTION_RATE, getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261219';
 import {
     getAdjustmentTotals,
     normalizeAdjustments,
@@ -314,8 +314,8 @@ function calculatePayroll({ employeeId, settings, stats, weekKey, activeAdvance 
     const grossTotal = Number(stats?.total || 0) + adjustments.additionsTotal;
     const dedRate = getDeductionRate(employeeId, settings);
     const hasDed = dedRate > 0;
-    // ★ Ретушь (макеты) не облагается вычетом — из базы вычитаем её сумму.
-    const deductionBase = getDeductionBase(grossTotal, adjustments.retouchAmount);
+    // ★ Ретушь (макеты) и надбавки администратора не облагаются вычетом — исключаем их из базы.
+    const deductionBase = getDeductionBase(grossTotal, adjustments.retouchAmount, adjustments.bonusesTotal);
     const percentDeduction = hasDed ? deductionBase * dedRate : 0;
     const afterPercent = grossTotal - percentDeduction;
     const netBeforeAdvance = Math.max(0, afterPercent - adjustments.deductionsTotal);
@@ -543,7 +543,7 @@ function renderSalary() {
             const gross0 = baseStored + weekAdjustments.additionsTotal;
             const dedRate0 = getDeductionRate(emp.id, settings0);
             const percentDed0 = dedRate0 > 0
-                ? getDeductionBase(gross0, weekAdjustments.retouchAmount) * dedRate0
+                ? getDeductionBase(gross0, weekAdjustments.retouchAmount, weekAdjustments.bonusesTotal) * dedRate0
                 : 0;
             const net0 = Math.max(0, gross0 - percentDed0 - weekAdjustments.deductionsTotal - (useAdvanceInAdminCalc ? activeAdv : 0));
 
@@ -3125,7 +3125,7 @@ window.showRequestDetails = function(requestId) {
         const bd = document.getElementById('adminPayrollBreakdown');
         if (!bd) return;
         const percentDeduction = payroll.dedRate > 0
-            ? getDeductionBase(gross, draftTotals.retouchAmount) * payroll.dedRate
+            ? getDeductionBase(gross, draftTotals.retouchAmount, draftTotals.bonusesTotal) * payroll.dedRate
             : 0;
         bd.innerHTML = payrollBreakdownHtml({
             adjustments: draftTotals,
@@ -3181,9 +3181,11 @@ window.showRequestDetails = function(requestId) {
         const taxRate = payroll.dedRate;
         const draftTotals = getDraftTotals();
         const manualDeduction = draftTotals.deductionsTotal;
-        // ★ Ретушь не облагается вычетом — учитываем её отдельно.
+        // ★ Ретушь и надбавки администратора не облагаются вычетом — учитываем их отдельно.
         const retouchAmount = Number(draftTotals.retouchAmount) || 0;
-        const afterTaxFor = (grossValue) => grossValue - getDeductionBase(grossValue, retouchAmount) * taxRate;
+        const bonusesAmount = Number(draftTotals.bonusesTotal) || 0;
+        const nonDeductibleAmount = retouchAmount + bonusesAmount;
+        const afterTaxFor = (grossValue) => grossValue - getDeductionBase(grossValue, retouchAmount, bonusesAmount) * taxRate;
 
         const autoGross = (Number(stats.total) || 0) + draftTotals.additionsTotal;
         let gross = autoGross;
@@ -3193,11 +3195,11 @@ window.showRequestDetails = function(requestId) {
 
         if (source === 'final') {
             // Админ ввёл финальную сумму → считаем gross обратным ходом (для расшифровки)
-            // final + deduct + manual = gross − (gross − retouch) × rate
+            // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
             const afterTax = finalPay + deduct + manualDeduction;
             const rateLeft = 1 - taxRate;
             gross = rateLeft > 0
-                ? (afterTax - retouchAmount * taxRate) / rateLeft
+                ? (afterTax - nonDeductibleAmount * taxRate) / rateLeft
                 : afterTax;
             gross = Math.max(0, gross);
             finalPay = Math.max(0, finalPay);
@@ -3273,8 +3275,10 @@ window.showRequestDetails = function(requestId) {
             retouch: draftTotals.retouch
         };
         const manualDeduction = draftTotals.deductionsTotal;
-        // ★ Ретушь не облагается вычетом — исключаем её из базы.
+        // ★ Ретушь и надбавки администратора не облагаются вычетом — исключаем их из базы.
         const retouchAmount = Number(draftTotals.retouchAmount) || 0;
+        const bonusesAmount = Number(draftTotals.bonusesTotal) || 0;
+        const nonDeductibleAmount = retouchAmount + bonusesAmount;
 
         // ★ Финальная сумма на руки: берём из поля, если оно заполнено
         let finalPayToConfirm;
@@ -3282,21 +3286,21 @@ window.showRequestDetails = function(requestId) {
             finalPayToConfirm = Math.round(finalInputVal);
         } else {
             const calculatedGross = (Number(stats.total) || 0) + draftTotals.additionsTotal;
-            const tmpAfterTax = calculatedGross - getDeductionBase(calculatedGross, retouchAmount) * taxRate;
+            const tmpAfterTax = calculatedGross - getDeductionBase(calculatedGross, retouchAmount, bonusesAmount) * taxRate;
             finalPayToConfirm = Math.round(Math.max(0, tmpAfterTax - manualDeduction - actualDeduct));
         }
 
         // ★ Обратный пересчёт gross (для сохранения в total)
-        // final + deduct + manual = gross − (gross − retouch) × rate
+        // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
         const finalAfterTax = finalPayToConfirm + actualDeduct + manualDeduction;
         const rateLeft = 1 - taxRate;
         const finalTotal = rateLeft > 0
-            ? (finalAfterTax - retouchAmount * taxRate) / rateLeft
+            ? (finalAfterTax - nonDeductibleAmount * taxRate) / rateLeft
             : finalAfterTax;
         const calculatedTotal = stats.total + draftTotals.additionsTotal;
         const wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
         const percentDeductionToStore = taxRate > 0
-            ? Math.round(getDeductionBase(finalTotal, retouchAmount) * taxRate)
+            ? Math.round(getDeductionBase(finalTotal, retouchAmount, bonusesAmount) * taxRate)
             : 0;
 
         const remainingAdv = Math.max(0, activeAdv - actualDeduct);

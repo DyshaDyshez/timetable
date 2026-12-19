@@ -14,7 +14,7 @@
 
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
-import { getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261211';
+import { getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261219';
 import { getAdjustmentTotals, normalizeAdjustments, RETOUCH_DEFAULT_RATE } from './modules/adjustments.js';
 import { canReportLayouts, getRoleByKey } from './modules/roles.js';
 import { createNotification } from './modules/notifications.js';
@@ -249,7 +249,7 @@ function escapeHtml(value) {
         .replace(/'/g, '&#039;');
 }
 
-/** Строки расшифровки: надбавки (зелёным) → вычеты (красным) → вычет % */
+/** Строки расшифровки: надбавка за воскресенье → вычеты → вычет % → надбавки админа и ретушь (зелёным) */
 function buildPayrollExtraRowsHtml(payroll, role = '', layoutsReporter = null) {
     const adj = payroll.adjustments;
     const rows = [];
@@ -268,15 +268,11 @@ function buildPayrollExtraRowsHtml(payroll, role = '', layoutsReporter = null) {
         `);
     };
 
-    // ── Надбавки (зелёным) ──
+    // ── Надбавка за воскресенье (зелёным) ──
     if (payroll.sundayBonus > 0) {
         addRow('🌟 Надбавка за воскресенье', 'надбавка',
             '+' + Math.round(payroll.sundayBonus).toLocaleString() + ' ₽', green);
     }
-    adj.bonuses.filter(line => line.amount > 0).forEach(line => {
-        addRow(`🌟 ${escapeHtml(line.label || 'Надбавка')}`, 'надбавка',
-            '+' + Math.round(line.amount).toLocaleString() + ' ₽', green);
-    });
 
     // ── Вычеты (красным) ──
     adj.deductions.filter(line => line.amount > 0).forEach(line => {
@@ -294,7 +290,11 @@ function buildPayrollExtraRowsHtml(payroll, role = '', layoutsReporter = null) {
             '−' + Math.round(payroll.percentDeduction).toLocaleString() + ' ₽', red);
     }
 
-    // ★ Ретушь показываем после вычета 20% — она им не облагается.
+    // ★ Надбавки администратора и ретушь показываем после вычета % — они им не облагаются.
+    adj.bonuses.filter(line => line.amount > 0).forEach(line => {
+        addRow(`🌟 ${escapeHtml(line.label || 'Надбавка')}`, 'надбавка',
+            '+' + Math.round(line.amount).toLocaleString() + ' ₽', green);
+    });
     if (adj.retouchAmount > 0 && !isPrinter) {
         addRow('🖌 Ретушь',
             `${adj.retouch.count} макет(ов) × ${adj.retouch.rate.toLocaleString()} ₽`,
@@ -998,9 +998,9 @@ function update() {
     const grossTotal = total + adjustmentTotals.additionsTotal;
     const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
     const dedRatePercent = Math.round(dedRate * 10000) / 100;
-    // ★ Ретушь (макеты) не облагается вычетом.
+    // ★ Ретушь и надбавки администратора не облагаются вычетом.
     const percentDeduction = dedRate > 0
-        ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount) * dedRate
+        ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount, adjustmentTotals.bonusesTotal) * dedRate
         : 0;
     const netBeforeAdvance = Math.max(0, grossTotal - percentDeduction - adjustmentTotals.deductionsTotal);
 
@@ -1598,7 +1598,7 @@ async function init() {
         const grossTotal = stats.total + adjustmentTotals.additionsTotal;
         const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
         const percentDeduction = dedRate > 0
-            ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount) * dedRate
+            ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount, adjustmentTotals.bonusesTotal) * dedRate
             : 0;
         const netTotal = Math.max(
             0,
@@ -1721,9 +1721,9 @@ async function openSalaryModal() {
     const dedRate = getDeductionRate(EMPLOYEE_ID, settings);
     const hasDed = dedRate > 0;
     const dedRatePercent = Math.round(dedRate * 10000) / 100;
-    // ★ Ретушь (макеты) не облагается вычетом.
+    // ★ Ретушь и надбавки администратора не облагаются вычетом.
     const percentDeduction = hasDed
-        ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount) * dedRate
+        ? getDeductionBase(grossTotal, adjustmentTotals.retouchAmount, adjustmentTotals.bonusesTotal) * dedRate
         : 0;
     const netBeforeAdvance = Math.max(0, grossTotal - percentDeduction - adjustmentTotals.deductionsTotal);
     const netPay = Math.max(0, netBeforeAdvance - totalAdvances);
@@ -1768,22 +1768,10 @@ async function openSalaryModal() {
         bonusRow.style.display = 'none';
     }
 
-    // ★ Надбавки, ретушь, ручные вычеты и процент вычета в модалке запроса
+    // ★ Ручные вычеты, процент вычета, затем надбавки админа и ретушь (они не облагаются вычетом)
     const adjRowsEl = document.getElementById('salaryModalAdjustments');
     if (adjRowsEl) {
         const rows = [];
-        adjustmentTotals.bonuses.filter(line => line.amount > 0).forEach(line => {
-            rows.push(`<div class="salary-extra-row bonus">
-                <span class="extra-label">🌟 ${escapeHtml(line.label || 'Надбавка')}</span>
-                <span class="extra-value">+${Math.round(line.amount).toLocaleString()} ₽</span>
-            </div>`);
-        });
-        if (adjustmentTotals.retouchAmount > 0) {
-            rows.push(`<div class="salary-extra-row bonus">
-                <span class="extra-label">🖌 Ретушь (${adjustmentTotals.retouch.count} × ${adjustmentTotals.retouch.rate.toLocaleString()} ₽)</span>
-                <span class="extra-value">+${Math.round(adjustmentTotals.retouchAmount).toLocaleString()} ₽</span>
-            </div>`);
-        }
         adjustmentTotals.deductions.filter(line => line.amount > 0).forEach(line => {
             rows.push(`<div class="salary-extra-row" style="background:rgba(229,72,77,.08); border:1px solid rgba(229,72,77,.25);">
                 <span class="extra-label">➖ ${escapeHtml(line.label || 'Вычет')}</span>
@@ -1794,6 +1782,18 @@ async function openSalaryModal() {
             rows.push(`<div class="salary-extra-row" style="background:rgba(62,207,168,.08); border:1px solid rgba(62,207,168,.25);">
                 <span class="extra-label">💰 Вычет ${dedRatePercent}%</span>
                 <span class="extra-value" style="color:var(--teal);">−${Math.round(percentDeduction).toLocaleString()} ₽</span>
+            </div>`);
+        }
+        adjustmentTotals.bonuses.filter(line => line.amount > 0).forEach(line => {
+            rows.push(`<div class="salary-extra-row bonus">
+                <span class="extra-label">🌟 ${escapeHtml(line.label || 'Надбавка')}</span>
+                <span class="extra-value">+${Math.round(line.amount).toLocaleString()} ₽</span>
+            </div>`);
+        });
+        if (adjustmentTotals.retouchAmount > 0) {
+            rows.push(`<div class="salary-extra-row bonus">
+                <span class="extra-label">🖌 Ретушь (${adjustmentTotals.retouch.count} × ${adjustmentTotals.retouch.rate.toLocaleString()} ₽)</span>
+                <span class="extra-value">+${Math.round(adjustmentTotals.retouchAmount).toLocaleString()} ₽</span>
             </div>`);
         }
         adjRowsEl.innerHTML = rows.join('');
