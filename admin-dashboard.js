@@ -34,9 +34,7 @@ import {
     normalizeAdjustments,
     createAdjustmentLine,
     toFirestoreAdjustments,
-    RETOUCH_DEFAULT_RATE,
-    DEDUCTION_TEMPLATES,
-    BONUS_TEMPLATES
+    RETOUCH_DEFAULT_RATE
 } from './modules/adjustments.js';
 import { EMPLOYEE_ROLES, canReportLayouts } from './modules/roles.js';
 import { createNotification } from './modules/notifications.js';
@@ -1290,24 +1288,26 @@ function isSelfEmploymentBonus(line) {
 
 function adjustmentLineHtml(kind, line, options = {}) {
     const selfEmployment = options.selfEmployment === true;
+    const isDraft = options.draft === true;
     const amount = Number(line?.amount) > 0 ? line.amount : '';
-    return `<div class="adj-line${selfEmployment ? ' self-employed' : ''}" data-kind="${kind}"${selfEmployment ? ' data-self-employment="1"' : ''}>
-        <input type="text" class="adj-label" value="${escapeHtml(line?.label || '')}" placeholder="За что"${selfEmployment ? ' readonly' : ''} autocomplete="off">
-        <input type="number" class="adj-amount" value="${amount}" placeholder="0" min="0" step="50"${selfEmployment ? ' readonly' : ''} inputmode="decimal">
+    const removeAttrs = isDraft ? ' style="visibility:hidden;" aria-hidden="true" tabindex="-1"' : '';
+    return `<div class="adj-line${selfEmployment ? ' self-employed' : ''}${isDraft ? ' adj-line-draft' : ''}" data-kind="${kind}"${selfEmployment ? ' data-self-employment="1"' : ''}>
+        <input type="text" class="adj-label" value="${escapeHtml(line?.label || '')}" placeholder="Название"${selfEmployment ? ' readonly' : ''} autocomplete="off" oninput="window.onAdjustmentLineInput(this)">
+        <input type="number" class="adj-amount" value="${amount}" placeholder="Сумма" min="0" step="50"${selfEmployment ? ' readonly' : ''} inputmode="decimal" oninput="window.onAdjustmentLineInput(this)">
         <span class="adj-currency">₽</span>
-        <button type="button" class="adj-remove" onclick="window.removeAdjustmentLine(this)" title="Удалить строку" aria-label="Удалить строку">✕</button>
+        <button type="button" class="adj-remove" onclick="window.removeAdjustmentLine(this)" title="Удалить строку" aria-label="Удалить строку"${removeAttrs}>✕</button>
     </div>`;
 }
 
 function adjustmentListHtml(kind, lines, options = {}) {
-    return lines.length
-        ? lines.map(line => adjustmentLineHtml(kind, line, {
-            selfEmployment: options.markSelfEmployment === true && kind === 'bonus' && isSelfEmploymentBonus(line)
-        })).join('')
-        : `<div class="adj-empty-hint" style="font-size:.72rem; color:var(--mut); padding:4px 0 8px;">Пока пусто — добавьте строку или нажмите шаблон.</div>`;
+    const existing = lines.map(line => adjustmentLineHtml(kind, line, {
+        selfEmployment: options.markSelfEmployment === true && kind === 'bonus' && isSelfEmploymentBonus(line)
+    })).join('');
+    // ★ Всегда оставляем одну пустую строку «Название | Сумма» для новой записи
+    return existing + adjustmentLineHtml(kind, { label: '', amount: 0 }, { draft: true });
 }
 
-function adjustmentSectionHtml({ kind, title, hint, templates, lines, markSelfEmployment = false, extraHtml = '' }) {
+function adjustmentSectionHtml({ kind, title, hint, lines, markSelfEmployment = false, extraHtml = '' }) {
     const listId = kind === 'deduction' ? 'adjDeductionsList' : 'adjBonusesList';
     return `
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
@@ -1316,29 +1316,52 @@ function adjustmentSectionHtml({ kind, title, hint, templates, lines, markSelfEm
             </div>
             <div style="font-size:.7rem; color:var(--mut); margin-bottom:8px;">${hint}</div>
             <div id="${listId}">${adjustmentListHtml(kind, lines, { markSelfEmployment })}</div>
-            <div style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 8px;">
-                ${templates.map(label => `<button type="button" class="btn-sm ghost" onclick="window.addAdjustmentLine('${kind}', '${escapeHtml(label).replace(/'/g, '&#039;')}')" style="font-size:.7rem; padding:5px 9px; border-radius:999px;">+ ${escapeHtml(label)}</button>`).join('')}
-            </div>
-            <button type="button" class="btn-sm ghost" onclick="window.addAdjustmentLine('${kind}', '')" style="font-size:.72rem; padding:6px 12px;">+ Своя строка</button>
             ${extraHtml}
         </div>
     `;
 }
 
+// ★ Заполнение последней пустой строки превращает её в обычную и добавляет следующую пустую
+window.onAdjustmentLineInput = function(input) {
+    const row = input?.closest('.adj-line');
+    const list = input?.closest('#adjDeductionsList, #adjBonusesList');
+    if (!row || !list || !row.classList.contains('adj-line-draft')) return;
+    const hasLabel = (row.querySelector('.adj-label')?.value || '').trim() !== '';
+    const hasAmount = String(row.querySelector('.adj-amount')?.value || '').trim() !== '';
+    if (!hasLabel && !hasAmount) return;
+    row.classList.remove('adj-line-draft');
+    const removeBtn = row.querySelector('.adj-remove');
+    if (removeBtn) {
+        removeBtn.style.visibility = '';
+        removeBtn.removeAttribute('aria-hidden');
+        removeBtn.removeAttribute('tabindex');
+    }
+    const kind = list.id === 'adjDeductionsList' ? 'deduction' : 'bonus';
+    list.insertAdjacentHTML('beforeend', adjustmentLineHtml(kind, { label: '', amount: 0 }, { draft: true }));
+};
+
 window.addAdjustmentLine = function(kind, label = '') {
     const listId = kind === 'deduction' ? 'adjDeductionsList' : 'adjBonusesList';
     const list = document.getElementById(listId);
     if (!list) return;
-    list.querySelector('.adj-empty-hint')?.remove();
-    list.insertAdjacentHTML('beforeend', adjustmentLineHtml(kind, createAdjustmentLine(label)));
-    const row = list.lastElementChild;
+    const rowHtml = adjustmentLineHtml(kind, createAdjustmentLine(label));
+    const draft = list.querySelector('.adj-line-draft');
+    if (draft) draft.insertAdjacentHTML('beforebegin', rowHtml);
+    else list.insertAdjacentHTML('beforeend', rowHtml);
+    const row = draft ? draft.previousElementSibling : list.lastElementChild;
     row?.querySelector('.adj-amount')?.focus();
 };
 
 window.removeAdjustmentLine = function(btn) {
     const row = btn?.closest('.adj-line');
+    const list = btn?.closest('#adjDeductionsList, #adjBonusesList');
     const editor = btn?.closest('#payoutAdjustmentEditor');
     row?.remove();
+    // ★ Если пустой строки не осталось — возвращаем её
+    if (list && !list.querySelector('.adj-line-draft')) {
+        const kind = list.id === 'adjDeductionsList' ? 'deduction' : 'bonus';
+        list.insertAdjacentHTML('beforeend', adjustmentLineHtml(kind, { label: '', amount: 0 }, { draft: true }));
+    }
     // В модалке оплаты ЗП любое изменение списка строк пересчитывает суммы
     if (editor) editor.dispatchEvent(new Event('input', { bubbles: true }));
 };
@@ -1398,7 +1421,6 @@ function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
                 kind: 'bonus',
                 title: '🌟 Надбавки и премии',
                 hint: 'Дополнительные начисления с расшифровкой.',
-                templates: BONUS_TEMPLATES,
                 lines: adj.bonuses,
                 markSelfEmployment: true,
                 extraHtml: selfEmploymentBtnHtml
@@ -1408,7 +1430,6 @@ function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
                 kind: 'deduction',
                 title: '💸 Вычеты',
                 hint: 'Суммы, которые нужно удержать именно за эту неделю.',
-                templates: DEDUCTION_TEMPLATES,
                 lines: adj.deductions
             })}
 
@@ -1484,7 +1505,7 @@ window.showEmployeeSettings = function(employeeId) {
                 <span>Не применять вычет (выплачивать полную сумму)</span>
             </label>
             <div style="font-size:.65rem; color:var(--mut); margin-top:6px;">
-                Процент применяется к начислению за неделю: оклад + надбавки + ${isPrinter ? 'макеты' : 'ретушь'}.
+                Процент применяется к окладу/часам. Надбавки администратора и ${isPrinter ? 'макеты' : 'ретушь'} не облагаются.
             </div>
         </div>
     `;
@@ -1556,7 +1577,6 @@ window.showEmployeeSettings = function(employeeId) {
             kind: 'deduction',
             title: '💸 Ручные вычеты',
             hint: 'Суммы, которые нужно удержать именно за эту неделю.',
-            templates: DEDUCTION_TEMPLATES,
             lines: adjustments.deductions
         })}
 
@@ -1564,7 +1584,6 @@ window.showEmployeeSettings = function(employeeId) {
             kind: 'bonus',
             title: '🌟 Надбавки и премии',
             hint: 'Дополнительные начисления с расшифровкой, за что именно.',
-            templates: BONUS_TEMPLATES,
             lines: adjustments.bonuses
         })}
 
@@ -3237,11 +3256,13 @@ window.showRequestDetails = function(requestId) {
         if (existing) {
             existing.remove();
         } else {
-            list.querySelector('.adj-empty-hint')?.remove();
-            list.insertAdjacentHTML('beforeend', adjustmentLineHtml('bonus', {
+            const draft = list.querySelector('.adj-line-draft');
+            const rowHtml = adjustmentLineHtml('bonus', {
                 label: SELF_EMPLOYMENT_LABEL,
                 amount: 0
-            }, { selfEmployment: true }));
+            }, { selfEmployment: true });
+            if (draft) draft.insertAdjacentHTML('beforebegin', rowHtml);
+            else list.insertAdjacentHTML('beforeend', rowHtml);
         }
         onAdjustmentsChanged();
     }
