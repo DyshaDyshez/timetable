@@ -121,36 +121,104 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
             scheduleTableReady = true;
             renderSchedule();
         }
-        if (btn.dataset.tab === 'settings') loadGlobalBitrixSettings();
+        if (btn.dataset.tab === 'settings') initSettingsTab();
     });
 });
 
 // ============================================
 // ★ ГЛОБАЛЬНЫЕ НАСТРОЙКИ (вкладка «Настройки»)
 // ============================================
+// Кэш последнего выбора «ведомость картинкой» в localStorage:
+// нужен, чтобы состояние тумблера не «прыгало» и не терялось при
+// медленной/недоступной сети. Побеждает более свежая запись по времени.
+const PAYSLIP_CACHE_KEY = 'admin_payslipImageEnabledCache'; // { value:boolean, ts:ISO }
+
+function readPayslipCache() {
+    try {
+        const raw = localStorage.getItem(PAYSLIP_CACHE_KEY);
+        if (!raw) return null;
+        const o = JSON.parse(raw);
+        if (!o || typeof o.value !== 'boolean') return null;
+        return { value: o.value, ts: o.ts || '' };
+    } catch (e) { return null; }
+}
+function writePayslipCache(value, ts) {
+    try {
+        localStorage.setItem(PAYSLIP_CACHE_KEY, JSON.stringify({ value, ts: ts || new Date().toISOString() }));
+    } catch (e) { /* localStorage может быть недоступен — не критично */ }
+}
+
+function renderPayslipToggle(enabled, overrideText) {
+    const checkbox = document.getElementById('payslipImageEnabled');
+    const statusEl = document.getElementById('payslipToggleStatus');
+    if (checkbox) { checkbox.checked = !!enabled; checkbox.disabled = false; }
+    if (statusEl) {
+        statusEl.className = 'settings-toggle-sub ' + (enabled ? 'on' : 'off');
+        statusEl.textContent = overrideText || (enabled
+            ? 'Включено — ведомость отправляется картинкой'
+            : 'Выключено — отправляется только текст');
+    }
+}
+
 async function loadGlobalBitrixSettings() {
     const checkbox = document.getElementById('payslipImageEnabled');
     const statusEl = document.getElementById('payslipToggleStatus');
+    const connEl = document.getElementById('bitrixConnStatus');
     if (!checkbox || !statusEl) return;
 
-    checkbox.disabled = true;
-    statusEl.className = 'settings-toggle-sub';
-    statusEl.textContent = 'Загрузка...';
+    // 1) Мгновенно показываем сохранённое значение (без «мигания загрузкой»)
+    const cache = readPayslipCache();
+    if (cache) {
+        renderPayslipToggle(cache.value);
+    } else {
+        checkbox.disabled = true;
+        statusEl.className = 'settings-toggle-sub';
+        statusEl.textContent = 'Загрузка...';
+    }
 
     try {
         const snap = await getDoc(doc(db, 'settings', 'bitrix24'));
         const data = snap.exists() ? snap.data() : {};
-        const enabled = data.payslipImageEnabled !== false; // по умолчанию включено
-        checkbox.checked = enabled;
-        checkbox.disabled = false;
-        statusEl.className = 'settings-toggle-sub ' + (enabled ? 'on' : 'off');
-        statusEl.textContent = enabled
-            ? 'Включено — ведомость отправляется картинкой'
-            : 'Выключено — отправляется только текст';
+        const serverEnabled = data.payslipImageEnabled !== false; // по умолчанию включено
+        const serverTs = data.payslipImageEnabledUpdatedAt || data.updatedAt || '';
+
+        // Статус подключения Битрикс24 (секретный вебхук не показываем)
+        if (connEl) {
+            if (data.webhook) {
+                connEl.className = 'settings-hint ok';
+                connEl.textContent = '✅ Битрикс24 подключён' + (data.chatId ? ' · чат ' + data.chatId : '');
+            } else {
+                connEl.className = 'settings-hint bad';
+                connEl.textContent = '⚠️ Вебхук Битрикс24 не настроен';
+            }
+        }
+
+        // 2) Побеждает более свежая запись: серверная или локальная
+        const cacheTs = cache ? cache.ts : '';
+        const serverNewer = !cache || !cacheTs || (!!serverTs && serverTs > cacheTs);
+        if (serverNewer) {
+            renderPayslipToggle(serverEnabled);
+            writePayslipCache(serverEnabled, serverTs || new Date().toISOString());
+        } else {
+            // Локальный выбор новее сервера — показываем его и досинхронизируем на сервер
+            renderPayslipToggle(cache.value);
+            try {
+                await setDoc(doc(db, 'settings', 'bitrix24'), {
+                    payslipImageEnabled: cache.value,
+                    payslipImageEnabledUpdatedAt: cacheTs
+                }, { merge: true });
+            } catch (e) { /* тихо: повторим при следующем открытии вкладки */ }
+        }
     } catch (error) {
         console.error('Ошибка загрузки глобальных настроек:', error);
-        statusEl.className = 'settings-toggle-sub off';
-        statusEl.textContent = 'Не удалось загрузить настройку';
+        if (connEl) {
+            connEl.className = 'settings-hint bad';
+            connEl.textContent = '⚠️ Не удалось проверить подключение Битрикс24';
+        }
+        if (!cache) {
+            statusEl.className = 'settings-toggle-sub off';
+            statusEl.textContent = 'Не удалось загрузить настройку';
+        }
     }
 }
 
@@ -158,36 +226,88 @@ document.getElementById('payslipImageEnabled')?.addEventListener('change', async
     const checkbox = e.target;
     const statusEl = document.getElementById('payslipToggleStatus');
     const enabled = checkbox.checked;
+    const ts = new Date().toISOString();
 
+    // Оптимистично фиксируем выбор локально — он не потеряется даже при сбое сети
+    writePayslipCache(enabled, ts);
     checkbox.disabled = true;
+    if (statusEl) {
+        statusEl.className = 'settings-toggle-sub';
+        statusEl.textContent = 'Сохранение...';
+    }
+
     try {
         await setDoc(doc(db, 'settings', 'bitrix24'), {
             payslipImageEnabled: enabled,
-            payslipImageEnabledUpdatedAt: new Date().toISOString()
+            payslipImageEnabledUpdatedAt: ts
         }, { merge: true });
 
-        if (statusEl) {
-            statusEl.className = 'settings-toggle-sub ' + (enabled ? 'on' : 'off');
-            statusEl.textContent = enabled
-                ? 'Включено — ведомость отправляется картинкой'
-                : 'Выключено — отправляется только текст';
-        }
+        renderPayslipToggle(enabled);
         showNotification(enabled
             ? '✅ Ведомость картинкой включена'
             : '✅ Ведомость картинкой выключена');
         logAction('settings_changed', { globalSettings: { payslipImageEnabled: enabled } });
     } catch (error) {
         console.error('Ошибка сохранения глобальной настройки:', error);
-        checkbox.checked = !enabled; // откат
-        if (statusEl) {
-            statusEl.className = 'settings-toggle-sub off';
-            statusEl.textContent = 'Ошибка сохранения — попробуйте ещё раз';
-        }
-        showNotification('❌ Не удалось сохранить настройку: ' + (error?.message || error), true);
+        // Не откатываем выбор — оставляем его локально, чтобы состояние оставалось стабильным
+        renderPayslipToggle(enabled, (enabled ? 'Включено' : 'Выключено')
+            + ' — сохранено на этом устройстве, синхронизация с сервером не удалась');
+        showNotification('⚠️ Настройка сохранена на этом устройстве, но не синхронизирована с сервером: '
+            + (error?.message || error), true);
     } finally {
         checkbox.disabled = false;
     }
 });
+
+// ---- Настройки: аванс и вид посещаемости (хранятся в этом браузере) ----
+function renderAdvanceToggle() {
+    const cb = document.getElementById('adminAdvanceEnabled');
+    const status = document.getElementById('advanceToggleStatus');
+    if (cb) cb.checked = !!useAdvanceInAdminCalc;
+    if (status) {
+        status.className = 'settings-toggle-sub ' + (useAdvanceInAdminCalc ? 'on' : 'off');
+        status.textContent = useAdvanceInAdminCalc
+            ? 'Включено — аванс вычитается из суммы к выплате'
+            : 'Выключено — аванс показывается, но не вычитается';
+    }
+}
+
+document.getElementById('adminAdvanceEnabled')?.addEventListener('change', (e) => {
+    const checked = e.target.checked;
+    useAdvanceInAdminCalc = checked;
+    localStorage.setItem('admin_useAdvanceInCalc', String(checked));
+    renderAdvanceToggle();
+    if (activeTab === 'salary') renderSalary();
+    showNotification(checked ? '✅ Аванс будет вычитаться' : '✅ Аванс не вычитается');
+});
+
+function renderAttendanceViewControl() {
+    const sel = document.getElementById('attendanceViewSelect');
+    if (sel) sel.value = attViewMode === 'employee' ? 'employee' : 'day';
+}
+
+document.getElementById('attendanceViewSelect')?.addEventListener('change', (e) => {
+    const mode = e.target.value === 'employee' ? 'employee' : 'day';
+    window.setAttViewMode(mode);
+    showNotification('✅ Вид посещаемости сохранён');
+});
+
+document.getElementById('resetLocalSettingsBtn')?.addEventListener('click', () => {
+    localStorage.removeItem('admin_useAdvanceInCalc');
+    localStorage.removeItem('att_view_mode');
+    useAdvanceInAdminCalc = true;
+    attViewMode = 'day';
+    renderAdvanceToggle();
+    renderAttendanceViewControl();
+    if (activeTab === 'salary') renderSalary();
+    showNotification('✅ Настройки этого браузера сброшены');
+});
+
+function initSettingsTab() {
+    renderAdvanceToggle();
+    renderAttendanceViewControl();
+    loadGlobalBitrixSettings();
+}
 
 // ============================================
 // СЛУШАТЕЛИ

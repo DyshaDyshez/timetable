@@ -1651,8 +1651,46 @@
             opacity: .45;
             cursor: wait;
         }
+        .settings-hint {
+            margin-top: 12px;
+            font-size: .72rem;
+            color: var(--mut);
+            line-height: 1.4;
+        }
+        .settings-hint.ok { color: var(--teal); }
+        .settings-hint.bad { color: var(--red); }
+        .settings-select {
+            background: rgba(255,255,255,.06);
+            color: var(--txt);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 9px 12px;
+            font-size: .82rem;
+            font-family: inherit;
+            cursor: pointer;
+            min-width: 160px;
+            flex: 0 0 auto;
+        }
+        .settings-select:focus {
+            outline: 2px solid var(--amber);
+            outline-offset: 1px;
+        }
+        .settings-reset-btn {
+            background: transparent;
+            color: var(--mut);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 9px 14px;
+            font-size: .8rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: border-color .2s, color .2s;
+        }
+        .settings-reset-btn:hover {
+            border-color: var(--red);
+            color: var(--red);
+        }
 
-        
     </style>
 </head>
 <body>
@@ -1757,6 +1795,53 @@
                         <span class="toggle-slider"></span>
                     </label>
                 </div>
+                <div class="settings-hint" id="bitrixConnStatus">Битрикс24: проверка подключения…</div>
+            </div>
+
+            <div class="settings-card">
+                <div class="settings-card-title">💰 Авансы в расчёте зарплаты</div>
+                <div class="settings-card-desc">
+                    Учитывать активный аванс сотрудника при расчёте колонки «К выплате».
+                    Настройка запоминается в этом браузере и не влияет на других администраторов.
+                </div>
+                <div class="settings-toggle-row">
+                    <div class="settings-toggle-text">
+                        <div class="settings-toggle-title">Вычитать аванс при расчёте</div>
+                        <div class="settings-toggle-sub" id="advanceToggleStatus">—</div>
+                    </div>
+                    <label class="toggle-switch" title="Учитывать аванс при расчёте К выплате">
+                        <input type="checkbox" id="adminAdvanceEnabled">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="settings-card">
+                <div class="settings-card-title">📊 Вид таблицы посещаемости</div>
+                <div class="settings-card-desc">
+                    Как показывать посещаемость по умолчанию при открытии вкладки.
+                    «По дням» — список дней, «По сотрудникам» — сводка по людям.
+                    Настройка запоминается в этом браузере.
+                </div>
+                <div class="settings-toggle-row">
+                    <div class="settings-toggle-text">
+                        <div class="settings-toggle-title">Показывать посещаемость</div>
+                        <div class="settings-toggle-sub">Выберите удобный вид по умолчанию</div>
+                    </div>
+                    <select id="attendanceViewSelect" class="settings-select">
+                        <option value="day">📅 По дням</option>
+                        <option value="employee">👥 По сотрудникам</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="settings-card">
+                <div class="settings-card-title">🧹 Настройки этого браузера</div>
+                <div class="settings-card-desc">
+                    Сбросить локальные настройки (аванс и вид посещаемости) к значениям по умолчанию.
+                    Глобальные настройки Битрикс24 при этом не затрагиваются.
+                </div>
+                <button class="settings-reset-btn" id="resetLocalSettingsBtn">Сбросить настройки этого браузера</button>
             </div>
         </div>
     </div>
@@ -1810,7 +1895,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin-dashboard.js?v=20261220e"></script>
+    <script type="module" src="admin-dashboard.js?v=20261220f"></script>
     <script type="module" src="mobile-native.js"></script>
 </body>
 </html>
