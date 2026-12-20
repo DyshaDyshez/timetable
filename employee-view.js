@@ -15,8 +15,16 @@
 import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
 import { getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261219';
-import { getAdjustmentTotals, normalizeAdjustments, RETOUCH_DEFAULT_RATE } from './modules/adjustments.js';
-import { canReportLayouts, getRoleByKey } from './modules/roles.js';
+import {
+    getAdjustmentTotals,
+    normalizeAdjustments,
+    createAdjustmentLine,
+    isSysadminBonusLine,
+    SYSADMIN_BONUS_KEY,
+    SYSADMIN_BONUS_DEFAULT_LABEL,
+    RETOUCH_DEFAULT_RATE
+} from './modules/adjustments.js?v=20261220';
+import { canReportLayouts, getRoleByKey, isSysadminRole } from './modules/roles.js?v=20261220';
 import { createNotification } from './modules/notifications.js';
 import { initNotificationCenter } from './modules/notification-center.js';
 
@@ -291,10 +299,14 @@ function buildPayrollExtraRowsHtml(payroll, role = '', layoutsReporter = null) {
     }
 
     // ★ Надбавки администратора и ретушь показываем после вычета % — они им не облагаются.
-    adj.bonuses.filter(line => line.amount > 0).forEach(line => {
-        addRow(`🌟 ${escapeHtml(line.label || 'Надбавка')}`, 'надбавка',
-            '+' + Math.round(line.amount).toLocaleString() + ' ₽', green);
-    });
+    // Надбавку сис-админа показываем отдельной редактируемой строкой под макетами.
+    const showSysadminRow = isSysadminRole(role);
+    adj.bonuses
+        .filter(line => line.amount > 0 && !(showSysadminRow && isSysadminBonusLine(line)))
+        .forEach(line => {
+            addRow(`🌟 ${escapeHtml(line.label || 'Надбавка')}`, 'надбавка',
+                '+' + Math.round(line.amount).toLocaleString() + ' ₽', green);
+        });
     if (adj.retouchAmount > 0 && !isPrinter) {
         addRow('🖌 Ретушь',
             `${adj.retouch.count} макет(ов) × ${adj.retouch.rate.toLocaleString()} ₽`,
@@ -725,6 +737,130 @@ async function saveLayoutsCount() {
 }
 
 // ============================================
+// ★ СИС-АДМИН: надбавка «% от выручки»
+// ============================================
+function getSysadminBonusLine() {
+    return (currentAdjustments?.bonuses || []).find(isSysadminBonusLine) || null;
+}
+
+function sysadminBonusLabel() {
+    const line = getSysadminBonusLine();
+    return String(line?.label || '').trim() || SYSADMIN_BONUS_DEFAULT_LABEL;
+}
+
+function updateSysadminBonusPreview() {
+    const input = document.getElementById('sysadminBonusInput');
+    const amountEl = document.getElementById('sysadminBonusAmount');
+    if (!input || !amountEl) return;
+    const amount = Math.max(0, Math.round(Number(input.value) || 0));
+    amountEl.textContent = (amount > 0 ? '+' : '') + amount.toLocaleString() + ' ₽';
+}
+
+function renderSysadminBonusRow() {
+    const row = document.getElementById('sysadminBonusRow');
+    if (!row) return;
+
+    if (!isSysadminRole(settings.role)) {
+        row.style.display = 'none';
+        return;
+    }
+
+    row.style.display = '';
+    const labelEl = document.getElementById('sysadminBonusLabel');
+    const input = document.getElementById('sysadminBonusInput');
+    const line = getSysadminBonusLine();
+    const amount = Number(line?.amount) || 0;
+    const isPaid = !!currentPaidRequest;
+
+    if (labelEl) {
+        labelEl.textContent = sysadminBonusLabel();
+        labelEl.title = sysadminBonusLabel();
+    }
+    if (input) {
+        if (document.activeElement !== input) input.value = amount > 0 ? amount : '';
+        input.disabled = isPaid;
+        input.title = isPaid
+            ? 'Неделя уже оплачена — изменение недоступно'
+            : 'Введите сумму надбавки';
+    }
+    updateSysadminBonusPreview();
+}
+
+async function saveSysadminBonus() {
+    if (!isSysadminRole(settings.role)) return;
+    if (currentPaidRequest) {
+        showToast('🔒 Неделя уже оплачена — изменить нельзя');
+        renderSysadminBonusRow();
+        return;
+    }
+
+    const input = document.getElementById('sysadminBonusInput');
+    if (!input) return;
+
+    const amount = Math.max(0, Math.round(Number(input.value) || 0));
+    input.value = amount > 0 ? amount : '';
+
+    const dates = getWeekDatesUTC(currentWeekOffset);
+    const weekKey = getWeekKeyUTC(dates[0]);
+    const docRef = doc(db, 'salaryAdjustments', `${EMPLOYEE_ID}_${weekKey}`);
+
+    try {
+        const snap = await getDoc(docRef);
+        const existing = snap.exists() ? snap.data() : {};
+        const existingNorm = normalizeAdjustments(existing);
+        const bonuses = existingNorm.bonuses.map(line => ({ ...line }));
+        const idx = bonuses.findIndex(isSysadminBonusLine);
+        const existingLine = idx >= 0 ? bonuses[idx] : null;
+
+        if (amount <= 0 && !existingLine) {
+            updateSysadminBonusPreview();
+            return;
+        }
+
+        const updatedLine = {
+            id: existingLine?.id || createAdjustmentLine().id,
+            label: String(existingLine?.label || '').trim() || SYSADMIN_BONUS_DEFAULT_LABEL,
+            amount,
+            key: SYSADMIN_BONUS_KEY
+        };
+        if (idx >= 0) bonuses[idx] = updatedLine;
+        else bonuses.push(updatedLine);
+
+        const updatedAt = new Date().toISOString();
+        // ★ Не меняем updatedBy у авто-ретуши, чтобы макеты из аналитики продолжали обновляться
+        const updatedBy = existing.updatedBy || 'employee';
+
+        await setDoc(docRef, {
+            employeeId: EMPLOYEE_ID,
+            employeeName,
+            weekKey,
+            bonuses,
+            updatedAt,
+            updatedBy
+        }, { merge: true });
+
+        currentAdjustmentsRaw = {
+            ...existing,
+            employeeId: EMPLOYEE_ID,
+            employeeName,
+            weekKey,
+            bonuses,
+            updatedAt,
+            updatedBy
+        };
+        currentAdjustments = normalizeAdjustments(currentAdjustmentsRaw);
+
+        await update();
+        cacheCurrentWeek();
+        showToast('✅ Сумма надбавки сохранена');
+    } catch (e) {
+        console.error('Не удалось сохранить надбавку сис-админа:', e);
+        showToast('❌ Не удалось сохранить надбавку');
+        renderSysadminBonusRow();
+    }
+}
+
+// ============================================
 // ★ ГЛАВНАЯ: смешивание по дням
 // ============================================
 function buildWeekData(dbWeek, weekDates) {
@@ -1046,6 +1182,8 @@ function update() {
 
     // ★ Печатник: строка «Сделано макетов» с возможностью редактирования
     renderLayoutsRow();
+    // ★ Сис-админ: строка «% от выручки» с вводом суммы надбавки
+    renderSysadminBonusRow();
 
     // ★ Финальная сумма (после вычетов и аванса)
     document.getElementById('totalOut').textContent = Math.round(netTotal).toLocaleString();
@@ -1572,6 +1710,13 @@ async function init() {
     if (layoutsInput) {
         layoutsInput.addEventListener('input', updateLayoutsAmountPreview);
         layoutsInput.addEventListener('change', saveLayoutsCount);
+    }
+
+    // ★ Сис-админ: сохранение суммы надбавки «% от выручки»
+    const sysadminBonusInput = document.getElementById('sysadminBonusInput');
+    if (sysadminBonusInput) {
+        sysadminBonusInput.addEventListener('input', updateSysadminBonusPreview);
+        sysadminBonusInput.addEventListener('change', saveSysadminBonus);
     }
 
     // ★ Сразу показываем кэш (имя, настройки, отметки, неделя, авансы), затем обновляем из сети

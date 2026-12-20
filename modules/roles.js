@@ -24,3 +24,7 @@ export function getRoleLabel(key) {
 export function canReportLayouts(roleKey) {
     return getRoleByKey(roleKey)?.canReportLayouts === true;
 }
+
+export function isSysadminRole(roleKey) {
+    return roleKey === 'sysadmin';
+}

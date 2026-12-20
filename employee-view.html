@@ -1213,12 +1213,24 @@
     white-space: nowrap;
 }
 
+.sysadmin-bonus-row .lbl {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.sysadmin-bonus-row .layouts-input {
+    width: 92px;
+}
+
 @media (max-width: 560px) {
     .layouts-row .lbl {
         white-space: normal;
     }
     .layouts-input {
         width: 64px;
+    }
+    .sysadmin-bonus-row .layouts-input {
+        width: 80px;
     }
 }
 
@@ -1368,6 +1380,15 @@
                         <span class="val" id="layoutsAmount" style="color:var(--teal);">0 ₽</span>
                     </div>
                     <div class="layouts-hint" id="layoutsHint" style="display:none;"></div>
+
+                    <!-- ★ Сис-админ: надбавка «% от выручки», сумму сотрудник вводит сам -->
+                    <div class="row layouts-row sysadmin-bonus-row" id="sysadminBonusRow" style="display:none;">
+                        <span class="lbl" id="sysadminBonusLabel">% от выручки</span>
+                        <input class="layouts-input" id="sysadminBonusInput" type="number" min="0" step="50" inputmode="decimal" placeholder="0" aria-label="Сумма надбавки">
+                        <span class="qty">надбавка</span>
+                        <span class="dots"></span>
+                        <span class="val" id="sysadminBonusAmount" style="color:var(--teal);">0 ₽</span>
+                    </div>
 
                     <div class="total-row">
                         <div class="t-label">Финальная<br>сумма</div>
@@ -1651,7 +1672,7 @@
         
         console.log('✅ Firebase инициализирован');
     </script>
-    <script type="module" src="employee-view.js?v=20261219"></script>
+    <script type="module" src="employee-view.js?v=20261220"></script>
     <script type="module" src="mobile-native.js"></script>
 </body>
 </html>

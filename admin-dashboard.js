@@ -34,9 +34,12 @@ import {
     normalizeAdjustments,
     createAdjustmentLine,
     toFirestoreAdjustments,
+    isSysadminBonusLine,
+    SYSADMIN_BONUS_KEY,
+    SYSADMIN_BONUS_DEFAULT_LABEL,
     RETOUCH_DEFAULT_RATE
-} from './modules/adjustments.js';
-import { EMPLOYEE_ROLES, canReportLayouts } from './modules/roles.js';
+} from './modules/adjustments.js?v=20261220';
+import { EMPLOYEE_ROLES, canReportLayouts, isSysadminRole } from './modules/roles.js?v=20261220';
 import { createNotification } from './modules/notifications.js';
 import { initNotificationCenter } from './modules/notification-center.js';
 
@@ -1366,6 +1369,51 @@ window.removeAdjustmentLine = function(btn) {
     if (editor) editor.dispatchEvent(new Event('input', { bubbles: true }));
 };
 
+// ★ Надбавка сис-админа: строка «Название | Сумма» под «Кол-во макетов»
+function getSysadminBonusLine(adjustments) {
+    const bonuses = Array.isArray(adjustments?.bonuses) ? adjustments.bonuses : [];
+    return bonuses.find(isSysadminBonusLine) || null;
+}
+
+function sysadminBonusEditorHtml(adjustments = {}, employeeRole = '') {
+    const adj = normalizeAdjustments(adjustments);
+    const line = getSysadminBonusLine(adj);
+    const show = isSysadminRole(employeeRole) || !!line;
+    const label = String(line?.label || '').trim() || SYSADMIN_BONUS_DEFAULT_LABEL;
+    const amount = Number(line?.amount) > 0 ? line.amount : '';
+    return `
+        <div id="sysadminBonusBlock" data-has-existing="${line ? '1' : '0'}" style="${show ? '' : 'display:none;'} margin-top:12px; border-top:1px dashed var(--line); padding-top:12px;">
+            <div style="font-size:.78rem; color:var(--mut); font-weight:700; margin-bottom:4px; text-transform:uppercase; letter-spacing:.05em;">
+                🛠️ Надбавка Сис-админа
+            </div>
+            <div style="font-size:.7rem; color:var(--mut); margin-bottom:8px;">
+                Сотрудник может сам указать сумму в своей ведомости. Название можно изменить — оно отобразится у сотрудника.
+            </div>
+            <div class="adj-line" data-kind="sysadmin" data-sysadmin-bonus="1" data-existing="${line ? '1' : '0'}" data-line-id="${escapeHtml(line?.id || '')}">
+                <input type="text" class="adj-label" id="adj_sysadminLabel" value="${escapeHtml(label)}" placeholder="Название" autocomplete="off">
+                <input type="number" class="adj-amount" id="adj_sysadminAmount" value="${amount}" placeholder="Сумма" min="0" step="50" inputmode="decimal">
+                <span class="adj-currency">₽</span>
+            </div>
+        </div>
+    `;
+}
+
+function readSysadminBonusLineFromEditor() {
+    const block = document.getElementById('sysadminBonusBlock');
+    const row = block?.querySelector('[data-sysadmin-bonus="1"]');
+    if (!block || !row || block.style.display === 'none') return null;
+    const label = String(row.querySelector('.adj-label')?.value || '').trim() || SYSADMIN_BONUS_DEFAULT_LABEL;
+    const amount = Math.max(0, parseFloat(row.querySelector('.adj-amount')?.value) || 0);
+    const isExisting = row.dataset.existing === '1';
+    if (amount <= 0 && label === SYSADMIN_BONUS_DEFAULT_LABEL && !isExisting) return null;
+    return {
+        id: row.dataset.lineId || createAdjustmentLine().id,
+        label,
+        amount,
+        key: SYSADMIN_BONUS_KEY
+    };
+}
+
 function readAdjustmentLines(kind) {
     const listId = kind === 'deduction' ? 'adjDeductionsList' : 'adjBonusesList';
     const list = document.getElementById(listId);
@@ -1399,6 +1447,7 @@ window.updateRetouchTotal = updateRetouchTotal;
 function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
     const adj = normalizeAdjustments(adjustments);
     const isPrinter = canReportLayouts(employeeRole);
+    const regularBonuses = adj.bonuses.filter(line => !isSysadminBonusLine(line));
     const retouchTitle = isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь';
     const retouchHint = isPrinter
         ? 'Ставка за макет × количество макетов, которое указал сотрудник.'
@@ -1421,7 +1470,7 @@ function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
                 kind: 'bonus',
                 title: '🌟 Надбавки и премии',
                 hint: 'Дополнительные начисления с расшифровкой.',
-                lines: adj.bonuses,
+                lines: regularBonuses,
                 markSelfEmployment: true,
                 extraHtml: selfEmploymentBtnHtml
             })}
@@ -1450,6 +1499,7 @@ function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
                         <input type="number" id="adj_retouchCount" value="${adj.retouch.count || 0}" min="0" step="1">
                     </div>
                 </div>
+                ${sysadminBonusEditorHtml(adj, employeeRole)}
                 <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(62,207,168,.08); border:1px dashed var(--teal); border-radius:8px; padding:10px 12px; margin-top:4px;">
                     <span style="font-size:.78rem; color:var(--mut);">Итого за ${isPrinter ? 'макеты' : 'ретушь'}:</span>
                     <b id="adj_retouchTotal" style="color:var(--teal); font-family:var(--mono); font-size:1rem;">
@@ -1471,6 +1521,7 @@ window.showEmployeeSettings = function(employeeId) {
     const { start, end, weekKey } = getWeekRange(currentSalaryWeek);
     const weekLabel = `${formatDateShort(start)} – ${formatDateShort(end)} (${weekKey})`;
     const adjustments = getWeekAdjustments(employeeId, weekKey);
+    const regularBonuses = adjustments.bonuses.filter(line => !isSysadminBonusLine(line));
     const isPrinter = canReportLayouts(settings.role);
     const retouchLabel = isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь';
     const retouchHintText = isPrinter
@@ -1584,7 +1635,7 @@ window.showEmployeeSettings = function(employeeId) {
             kind: 'bonus',
             title: '🌟 Надбавки и премии',
             hint: 'Дополнительные начисления с расшифровкой, за что именно.',
-            lines: adjustments.bonuses
+            lines: regularBonuses
         })}
 
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
@@ -1604,6 +1655,7 @@ window.showEmployeeSettings = function(employeeId) {
                     <input type="number" id="adj_retouchCount" value="${adjustments.retouch.count || 0}" min="0" step="1" oninput="window.updateRetouchTotal()">
                 </div>
             </div>
+            ${sysadminBonusEditorHtml(adjustments, settings.role)}
             <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(62,207,168,.08); border:1px dashed var(--teal); border-radius:8px; padding:10px 12px; margin-top:4px;">
                 <span style="font-size:.78rem; color:var(--mut);">${retouchTotalLabel}</span>
                 <b id="adj_retouchTotal" style="color:var(--teal); font-family:var(--mono); font-size:1rem;">
@@ -1643,6 +1695,13 @@ window.showEmployeeSettings = function(employeeId) {
         // ★ Выбор роли сотрудника (повторный клик снимает роль)
         const roleChips = document.getElementById('roleChips');
         const roleInput = document.getElementById('set_role');
+        const syncSysadminBonusVisibility = () => {
+            const block = document.getElementById('sysadminBonusBlock');
+            if (!block) return;
+            const selectedRole = roleInput?.value || '';
+            const hasExisting = block.dataset.hasExisting === '1';
+            block.style.display = (isSysadminRole(selectedRole) || hasExisting) ? '' : 'none';
+        };
         roleChips?.querySelectorAll('.role-chip').forEach(chip => {
             chip.addEventListener('click', () => {
                 const wasActive = chip.classList.contains('active');
@@ -1653,6 +1712,7 @@ window.showEmployeeSettings = function(employeeId) {
                 } else {
                     if (roleInput) roleInput.value = '';
                 }
+                syncSysadminBonusVisibility();
             });
         });
 
@@ -1683,9 +1743,13 @@ window.showEmployeeSettings = function(employeeId) {
                 role: document.getElementById('set_role')?.value || ''
             };
 
+            const bonusLines = readAdjustmentLines('bonus');
+            const sysadminLine = readSysadminBonusLineFromEditor();
+            if (sysadminLine) bonusLines.push(sysadminLine);
+
             const adjustmentsPayload = {
                 deductions: readAdjustmentLines('deduction'),
-                bonuses: readAdjustmentLines('bonus'),
+                bonuses: bonusLines,
                 retouch: readRetouchDraft()
             };
 
@@ -3129,9 +3193,12 @@ window.showRequestDetails = function(requestId) {
     
     // ★ Черновик надбавок/вычетов/ретуши из редактора модалки
     function readDraftAdjustments() {
+        const bonusLines = readAdjustmentLines('bonus');
+        const sysadminLine = readSysadminBonusLineFromEditor();
+        if (sysadminLine) bonusLines.push(sysadminLine);
         return {
             deductions: readAdjustmentLines('deduction'),
-            bonuses: readAdjustmentLines('bonus'),
+            bonuses: bonusLines,
             retouch: readRetouchDraft()
         };
     }
@@ -3177,6 +3244,8 @@ window.showRequestDetails = function(requestId) {
             if (row === selfRow) return;
             otherBonuses += parseFloat(row.querySelector('.adj-amount')?.value) || 0;
         });
+        const sysadminLine = readSysadminBonusLineFromEditor();
+        if (sysadminLine) otherBonuses += Number(sysadminLine.amount) || 0;
         return Math.max(0, (Number(stats.total) || 0) + otherBonuses + retouchAmount);
     }
 

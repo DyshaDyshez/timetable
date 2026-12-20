@@ -12,6 +12,15 @@
 
 export const RETOUCH_DEFAULT_RATE = 100;
 
+// ★ Надбавка с ролью «Сис-админ»: сотрудник сам вводит сумму в employee-view.
+// Хранится в bonuses с ключом, чтобы админ мог переименовать/изменить сумму.
+export const SYSADMIN_BONUS_KEY = 'sysadmin_revenue';
+export const SYSADMIN_BONUS_DEFAULT_LABEL = '% от выручки';
+
+export function isSysadminBonusLine(line) {
+    return line?.key === SYSADMIN_BONUS_KEY;
+}
+
 export const DEDUCTION_TEMPLATES = [
     'Удержано за прогул',
     'Удержано за опоздание',
@@ -35,11 +44,13 @@ function makeId() {
 
 function normalizeLine(line, index) {
     const amount = Number(line?.amount);
-    return {
+    const normalized = {
         id: line?.id || `line_${index}`,
         label: String(line?.label || '').trim(),
         amount: Number.isFinite(amount) ? Math.max(0, amount) : 0
     };
+    if (line?.key) normalized.key = String(line.key);
+    return normalized;
 }
 
 /** Приводит настройки к единому виду и убирает пустые строки */
@@ -97,7 +108,8 @@ export function toFirestoreAdjustments(data = {}) {
     const adjustments = normalizeAdjustments(data);
     return {
         deductions: adjustments.deductions.filter(line => line.amount > 0),
-        bonuses: adjustments.bonuses.filter(line => line.amount > 0),
+        // ★ Строку сис-админа сохраняем даже с нулевой суммой, чтобы не потерять переименование
+        bonuses: adjustments.bonuses.filter(line => line.amount > 0 || (isSysadminBonusLine(line) && line.label)),
         retouch: {
             enabled: adjustments.retouch.enabled && adjustments.retouch.count > 0,
             rate: adjustments.retouch.rate,
