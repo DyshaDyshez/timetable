@@ -3062,18 +3062,27 @@ window.showRequestDetails = function(requestId) {
     title.textContent = `💰 Запрос на ЗП`;
     sub.textContent = `${request.employeeName} · ${request.weekRange}`;
     
-    // ★ РАСЧЁТ: оклад + надбавки/ретушь − процент − ручные вычеты − аванс
-    const activeAdv = allAdvances[request.employeeId]?.total || 0;
+    // ★ РАСЧЁТ: оклад + надбавки/ретушь − процент − ручные вычеты − аванс.
+    // Аванс к удержанию берём из запроса сотрудника (request.deductAmount), а не весь остаток:
+    // сотрудник мог выбрать 0 или только часть суммы.
+    const activeAdv = Number(allAdvances[request.employeeId]?.total) || 0;
+    const hasRequestedDeduct = request.deductAmount !== undefined && request.deductAmount !== null;
+    const requestedDeductRaw = hasRequestedDeduct ? Number(request.deductAmount) : activeAdv;
+    const requestedDeduct = Number.isFinite(requestedDeductRaw) ? Math.max(0, requestedDeductRaw) : 0;
+    const initialDeduct = Math.min(requestedDeduct, activeAdv);
     const payroll = calculatePayroll({
         employeeId: request.employeeId,
         settings,
         stats,
         weekKey: request.weekKey,
-        activeAdvance: activeAdv,
+        activeAdvance: initialDeduct,
         useAdvance: true
     });
     const { hasDed, netValue: netPay } = payroll;
     const manualDeductions = payroll.adjustments.deductionsTotal;
+    // Сумма, которую запросил сотрудник (для подсказки в поле «Финальная»)
+    const requestedAmountRaw = Number(request.netPay ?? request.finalPay);
+    const requestedAmount = Number.isFinite(requestedAmountRaw) ? Math.round(requestedAmountRaw) : Math.round(netPay);
     
     body.innerHTML = `
         <div style="background:rgba(62,207,168,.1); padding:14px; border-radius:10px; margin-bottom:16px; border:1px solid var(--teal);">
@@ -3112,7 +3121,8 @@ window.showRequestDetails = function(requestId) {
                 <label for="adminFinalPayInput" style="font-size:.8rem; color:var(--teal); font-weight:600;">💵 К выплате на руки (финальная):</label>
                 <div style="display:flex; align-items:center; gap:6px;">
                     <input type="number" id="adminFinalPayInput" 
-                           value="${Math.round(netPay)}" 
+                           value="" 
+                           placeholder="${Math.round(netPay)}"
                            min="0" step="100" inputmode="numeric"
                            style="width:140px; padding:8px 10px; border-radius:6px; border:1px solid var(--teal); background:rgba(62,207,168,.08); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold; font-size:1rem;">
                     <span style="font-size:.85rem; color:var(--mut);">₽</span>
@@ -3123,7 +3133,7 @@ window.showRequestDetails = function(requestId) {
                 <b id="adminGrossInfo" style="color:var(--amber2); font-family:var(--mono); white-space:nowrap;">${Math.round(payroll.grossTotal).toLocaleString()} ₽</b>
             </div>
             <div style="font-size:.65rem; color:var(--mut); margin-top:8px;">
-                💡 Можно ввести сумму «на руки» вручную — сумма к начислению и расшифровка пересчитаются автоматически.
+                💡 По умолчанию (если поле оставить пустым) — ${Math.round(netPay).toLocaleString()} ₽${requestedAmount !== Math.round(netPay) ? `, сотрудник запросил ${requestedAmount.toLocaleString()} ₽` : ''}. Можно ввести сумму «на руки» вручную — начисление и расшифровка пересчитаются.
             </div>
         </div>
 
@@ -3134,17 +3144,17 @@ window.showRequestDetails = function(requestId) {
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                     <span style="color:var(--txt); font-size:.85rem; font-weight:600;">Сумма аванса к удержанию:</span>
                     <div style="display:flex; align-items:center; gap:8px;">
-                        <input type="number" id="adminDeductInput" value="${request.deductAmount !== undefined ? request.deductAmount : activeAdv}" min="0" max="${activeAdv}" step="100" style="width:100px; padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg2); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold;">
+                        <input type="number" id="adminDeductInput" value="${initialDeduct}" min="0" max="${activeAdv}" step="100" style="width:100px; padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg2); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold;">
                         <span style="font-size:.85rem; color:var(--mut);">₽</span>
                     </div>
                 </div>
                 <div style="font-size:.7rem; color:var(--mut); text-align:right; margin-bottom:6px;">
-                    (Сотрудник запросил: ${request.deductAmount !== undefined ? request.deductAmount.toLocaleString() : activeAdv.toLocaleString()} ₽)
+                    (Сотрудник запросил: ${requestedDeduct.toLocaleString()} ₽)
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid rgba(229,72,77,.3); padding-top:8px;">
                     <span style="color:var(--teal); font-size:.85rem; font-weight:600;">К выплате на руки:</span>
                     <span id="adminFinalPay" style="color:var(--teal); font-weight:bold; font-size:1.4rem; font-family:var(--mono);">
-                        ${Math.round(Math.max(0, payroll.netBeforeAdvance - (request.deductAmount !== undefined ? request.deductAmount : activeAdv))).toLocaleString()} ₽
+                        ${Math.round(netPay).toLocaleString()} ₽
                     </span>
                 </div>
             </div>
@@ -3277,28 +3287,41 @@ window.showRequestDetails = function(requestId) {
 
         const autoGross = (Number(stats.total) || 0) + draftTotals.additionsTotal;
         let gross = autoGross;
-        let finalPay = parseFloat(finalInputEl?.value) || 0;
         let deduct = parseFloat(deductEl?.value) || 0;
         deduct = Math.min(Math.max(deduct, 0), activeAdv);
+        const autoFinalPay = Math.max(0, afterTaxFor(autoGross) - manualDeduction - deduct);
 
-        if (source === 'final') {
+        // ★ Пустое поле = выплатить автоматически рассчитанную сумму (без ручного переопределения).
+        // Значение в поле — только явный ручной ввод администратора.
+        const finalRaw = finalInputEl ? String(finalInputEl.value ?? '').trim() : '';
+        const manualFinalVal = finalRaw === '' ? NaN : Number(finalRaw);
+        const hasManualFinal = finalRaw !== '' && Number.isFinite(manualFinalVal) && manualFinalVal >= 0;
+        let finalPay;
+
+        if (source === 'final' && hasManualFinal) {
             // Админ ввёл финальную сумму → считаем gross обратным ходом (для расшифровки)
             // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
+            finalPay = Math.max(0, manualFinalVal);
             const afterTax = finalPay + deduct + manualDeduction;
             const rateLeft = 1 - taxRate;
             gross = rateLeft > 0
                 ? (afterTax - nonDeductibleAmount * taxRate) / rateLeft
                 : afterTax;
             gross = Math.max(0, gross);
-            finalPay = Math.max(0, finalPay);
-        } else {
-            // Изменились надбавки/вычеты/ретушь/аванс → пересчитываем финальную сумму
+        } else if (hasManualFinal) {
+            // Изменились надбавки/вычеты/ретушь/аванс → пересчитываем сумму,
+            // сохраняя ручной ввод только если он был задан явно
             gross = autoGross;
-            finalPay = Math.max(0, afterTaxFor(gross) - manualDeduction - deduct);
+            finalPay = autoFinalPay;
             if (finalInputEl) finalInputEl.value = Math.round(finalPay);
+        } else {
+            // Поле пустое — финальная сумма рассчитывается автоматически
+            gross = autoGross;
+            finalPay = autoFinalPay;
         }
 
         // Обновляем отображение
+        if (finalInputEl) finalInputEl.placeholder = String(Math.round(autoFinalPay));
         const newAfterTax = Math.max(0, afterTaxFor(gross) - manualDeduction);
         if (afterTaxEl) afterTaxEl.textContent = Math.round(newAfterTax).toLocaleString() + ' ₽';
         if (finalPayEl) finalPayEl.textContent = Math.round(finalPay).toLocaleString() + ' ₽';
@@ -3347,9 +3370,12 @@ window.showRequestDetails = function(requestId) {
     modal.classList.add('active');
     
     document.getElementById('markPaidBtn').addEventListener('click', async () => {
-        // ★ Читаем ФИНАЛЬНУЮ сумму к выплате (новое поле)
+        // ★ Финальная сумма к выплате: поле может быть пустым (тогда считаем автоматически).
+        // Непустое поле трактуем как ручной ввод администратора только если это корректное число.
         const finalInputEl = document.getElementById('adminFinalPayInput');
-        const finalInputVal = finalInputEl ? parseFloat(finalInputEl.value) : NaN;
+        const finalRaw = finalInputEl ? String(finalInputEl.value ?? '').trim() : '';
+        const manualFinalVal = finalRaw === '' ? NaN : Number(finalRaw);
+        const hasManualFinal = finalRaw !== '' && Number.isFinite(manualFinalVal) && manualFinalVal >= 0;
 
         // Удержание аванса
         let actualDeduct = activeAdv;
@@ -3369,26 +3395,29 @@ window.showRequestDetails = function(requestId) {
         const retouchAmount = Number(draftTotals.retouchAmount) || 0;
         const bonusesAmount = Number(draftTotals.bonusesTotal) || 0;
         const nonDeductibleAmount = retouchAmount + bonusesAmount;
+        const calculatedTotal = (Number(stats.total) || 0) + draftTotals.additionsTotal;
+        const calculatedAfterTax = calculatedTotal - getDeductionBase(calculatedTotal, retouchAmount, bonusesAmount) * taxRate;
 
-        // ★ Финальная сумма на руки: берём из поля, если оно заполнено
+        // ★ Финальная сумма на руки: если админ ввёл вручную — берём её, иначе считаем автоматически
         let finalPayToConfirm;
-        if (!isNaN(finalInputVal) && finalInputVal >= 0) {
-            finalPayToConfirm = Math.round(finalInputVal);
+        if (hasManualFinal) {
+            finalPayToConfirm = Math.round(manualFinalVal);
         } else {
-            const calculatedGross = (Number(stats.total) || 0) + draftTotals.additionsTotal;
-            const tmpAfterTax = calculatedGross - getDeductionBase(calculatedGross, retouchAmount, bonusesAmount) * taxRate;
-            finalPayToConfirm = Math.round(Math.max(0, tmpAfterTax - manualDeduction - actualDeduct));
+            finalPayToConfirm = Math.round(Math.max(0, calculatedAfterTax - manualDeduction - actualDeduct));
         }
 
-        // ★ Обратный пересчёт gross (для сохранения в total)
-        // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
-        const finalAfterTax = finalPayToConfirm + actualDeduct + manualDeduction;
-        const rateLeft = 1 - taxRate;
-        const finalTotal = rateLeft > 0
-            ? (finalAfterTax - nonDeductibleAmount * taxRate) / rateLeft
-            : finalAfterTax;
-        const calculatedTotal = stats.total + draftTotals.additionsTotal;
-        const wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
+        // ★ Без ручного переопределения сохраняем точное начисление (без обратного пересчёта с округлением)
+        let finalTotal = calculatedTotal;
+        let wasOverridden = false;
+        if (hasManualFinal) {
+            // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
+            const finalAfterTax = finalPayToConfirm + actualDeduct + manualDeduction;
+            const rateLeft = 1 - taxRate;
+            finalTotal = rateLeft > 0
+                ? (finalAfterTax - nonDeductibleAmount * taxRate) / rateLeft
+                : finalAfterTax;
+            wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
+        }
         const percentDeductionToStore = taxRate > 0
             ? Math.round(getDeductionBase(finalTotal, retouchAmount, bonusesAmount) * taxRate)
             : 0;
@@ -3583,13 +3612,14 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
     const settings = getEmployeeSettings(employeeId);
     const stats = calculateWeekPay(weekData, settings);
     const activeAdv = allAdvances[employeeId]?.total || 0;
+    // Аванс по умолчанию не удерживаем: его можно указать в окне подтверждения выплаты
     const payroll = calculatePayroll({
         employeeId,
         settings,
         stats,
         weekKey,
         activeAdvance: activeAdv,
-        useAdvance: true
+        useAdvance: false
     });
 
     if (!confirm(`💸 Создать выплату для "${emp.name}" за ${weekRange}?\n\nНачислено: ${Math.round(payroll.grossTotal).toLocaleString()} ₽\nК выплате: ${Math.round(payroll.netValue).toLocaleString()} ₽\nДней: ${days}, Часов: ${totalHours.toFixed(1)}\n\nПосле этого откроется окно подтверждения, где можно удержать аванс.`)) return;
@@ -3612,7 +3642,7 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
             percentDeduction: Math.round(payroll.percentDeduction),
             adjustments: payroll.adjustments,
             sundayBonus: stats.sundayBonus || 0,
-            advances: 0,
+            advances: activeAdv,
             deductAmount: 0,
             finalPay: Math.round(payroll.netValue),   // ★ без float-хвоста
             deductionApplied: payroll.hasDed,
