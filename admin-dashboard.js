@@ -240,7 +240,23 @@ function startListening() {
             const data = doc.data();
             if (data.status === 'pending' || data.status === 'paid') {
                 const key = data.employeeId + '_' + data.weekKey;
-                allRequests[key] = { id: doc.id, ...data };
+                const next = { id: doc.id, ...data };
+                const prev = allRequests[key];
+                if (!prev) {
+                    allRequests[key] = next;
+                    return;
+                }
+                // ★ Если за одну неделю есть несколько запросов — pending важнее paid,
+                // иначе берём более поздний (чтобы старые pending не терялись за paid).
+                const prevPending = prev.status === 'pending';
+                const nextPending = next.status === 'pending';
+                if (prevPending !== nextPending) {
+                    if (nextPending) allRequests[key] = next;
+                    return;
+                }
+                const prevTs = String(prev.paidAt || prev.createdAt || '');
+                const nextTs = String(next.paidAt || next.createdAt || '');
+                if (nextTs >= prevTs) allRequests[key] = next;
             }
         });
         window.__allRequests = allRequests;
@@ -470,6 +486,25 @@ function getWeekDatesUTC(offset) {
 function getWeekRange(offset) {
     const dates = getWeekDatesUTC(offset);
     return { start: dates[0], end: dates[6], weekKey: getWeekKeyUTC(dates[0]), dates };
+}
+
+/** Даты (Пн–Вс) для конкретного ключа недели вида 2026-W51 */
+function getWeekDatesFromWeekKey(weekKey) {
+    const m = /^(\d{4})-W(\d{2})$/.exec(String(weekKey || ''));
+    if (!m) return getWeekDatesUTC(currentSalaryWeek);
+    const year = Number(m[1]);
+    const week = Number(m[2]);
+    const jan4 = new Date(Date.UTC(year, 0, 4));
+    const jan4Day = jan4.getUTCDay() || 7;
+    const week1Monday = new Date(jan4.getTime() - (jan4Day - 1) * 86400000);
+    const monday = new Date(week1Monday.getTime() + (week - 1) * 7 * 86400000);
+    const dates = [];
+    for (let i = 0; i < 7; i++) {
+        const d = new Date(monday);
+        d.setUTCDate(d.getUTCDate() + i);
+        dates.push(d);
+    }
+    return dates;
 }
 
 function formatDateShort(d) {
@@ -2594,6 +2629,7 @@ function showNotification(message, isError = false) {
     }
     el.textContent = message;
     el.className = 'notification show';
+    el.style.opacity = '1';
     if (isError) { el.style.background = 'var(--red)'; el.style.color = '#fff'; }
     else { el.style.background = 'var(--teal)'; el.style.color = '#0c1520'; }
     clearTimeout(el._timer);
@@ -3104,6 +3140,71 @@ window.showAdvanceDetails = function(requestId) {
     document.getElementById('closeAdvBtn').onclick = () => modal.classList.remove('active');
 };
 
+// ============================================
+// ★ ПОДТВЕРЖДЕНИЕ ДЕЙСТВИЙ (без window.confirm)
+// Некоторые браузеры/встроенные webview блокируют системные confirm()
+// (или пользователь запретил дополнительные диалоги) — тогда клик по кнопке
+// «ничего не делает». Рисуем подтверждение прямо в интерфейсе.
+// ============================================
+function showInlineConfirm(message, { confirmLabel = '✅ Подтвердить', cancelLabel = 'Отмена', danger = false } = {}) {
+    const modalBox = document.querySelector('#modalOverlay .modal-box');
+    const actions = document.getElementById('modalActions');
+    if (!modalBox || !actions) return Promise.resolve(false);
+
+    document.getElementById('inlineConfirmPanel')?.remove();
+
+    const panel = document.createElement('div');
+    panel.id = 'inlineConfirmPanel';
+    panel.style.cssText = 'background:rgba(255,181,46,.1); border:1px dashed var(--amber); border-radius:10px; padding:14px; margin-top:16px;';
+    panel.innerHTML = `
+        <div style="font-size:.85rem; line-height:1.5; color:var(--txt); white-space:pre-line; margin-bottom:12px;">${escapeHtml(message)}</div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button type="button" id="inlineConfirmOk" style="flex:1; min-width:120px; padding:12px; border-radius:10px; border:none; font-weight:700; cursor:pointer; background:${danger ? 'var(--red)' : 'var(--teal)'}; color:${danger ? '#fff' : '#0c1520'};">${escapeHtml(confirmLabel)}</button>
+            <button type="button" id="inlineConfirmCancel" style="flex:1; min-width:100px; padding:12px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--mut); font-weight:700; cursor:pointer;">${escapeHtml(cancelLabel)}</button>
+        </div>
+    `;
+    modalBox.insertBefore(panel, actions);
+    actions.style.display = 'none';
+
+    return new Promise(resolve => {
+        const cleanup = (result) => {
+            panel.remove();
+            actions.style.display = '';
+            resolve(result);
+        };
+        panel.querySelector('#inlineConfirmOk').addEventListener('click', () => cleanup(true));
+        panel.querySelector('#inlineConfirmCancel').addEventListener('click', () => cleanup(false));
+        panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+}
+
+function showAppConfirm({ title = 'Подтверждение', message = '', confirmLabel = '✅ Подтвердить', cancelLabel = 'Отмена', danger = false } = {}) {
+    const modal = document.getElementById('modalOverlay');
+    const body = document.getElementById('modalBody');
+    const actions = document.getElementById('modalActions');
+    const titleEl = document.getElementById('modalTitle');
+    const subEl = document.getElementById('modalSub');
+    if (!modal || !body || !actions || !titleEl) return Promise.resolve(false);
+
+    titleEl.textContent = title;
+    if (subEl) subEl.textContent = '';
+    body.innerHTML = `<div style="font-size:.9rem; line-height:1.5; white-space:pre-line;">${escapeHtml(message)}</div>`;
+    actions.innerHTML = `
+        <button type="button" class="btn" id="appConfirmOk" style="flex:1; min-width:120px; padding:12px; border-radius:10px; border:none; font-weight:700; cursor:pointer; background:${danger ? 'var(--red)' : 'var(--teal)'}; color:${danger ? '#fff' : '#0c1520'};">${escapeHtml(confirmLabel)}</button>
+        <button type="button" class="btn btn-ghost" id="appConfirmCancel">${escapeHtml(cancelLabel)}</button>
+    `;
+    modal.classList.add('active');
+
+    return new Promise(resolve => {
+        const done = (result) => {
+            modal.classList.remove('active');
+            resolve(result);
+        };
+        document.getElementById('appConfirmOk').addEventListener('click', () => done(true));
+        document.getElementById('appConfirmCancel').addEventListener('click', () => done(false));
+    });
+}
+
 window.showRequestDetails = function(requestId) {
     const request = Object.values(allRequests).find(r => r.id === requestId);
     if (!request) {
@@ -3112,7 +3213,7 @@ window.showRequestDetails = function(requestId) {
     }
     
     const emp = allEmployees.find(e => e.id === request.employeeId);
-    const dates = getWeekDatesUTC(currentSalaryWeek);
+    const dates = getWeekDatesFromWeekKey(request.weekKey);
     const weekData = getWeekDataForEmployee(request.employeeId, request.weekKey, dates);
     const settings = getEmployeeSettings(request.employeeId);
     const stats = calculateWeekPay(weekData, settings);
@@ -3434,181 +3535,224 @@ window.showRequestDetails = function(requestId) {
 
     modal.classList.add('active');
     
-    document.getElementById('markPaidBtn').addEventListener('click', async () => {
-        // ★ Финальная сумма к выплате: поле может быть пустым (тогда считаем автоматически).
-        // Непустое поле трактуем как ручной ввод администратора только если это корректное число.
-        const finalInputEl = document.getElementById('adminFinalPayInput');
-        const finalRaw = finalInputEl ? String(finalInputEl.value ?? '').trim() : '';
-        const manualFinalVal = finalRaw === '' ? NaN : Number(finalRaw);
-        const hasManualFinal = finalRaw !== '' && Number.isFinite(manualFinalVal) && manualFinalVal >= 0;
-
-        // Удержание аванса
-        let actualDeduct = activeAdv;
-        const deductInputEl = document.getElementById('adminDeductInput');
-        if (deductInputEl) actualDeduct = parseFloat(deductInputEl.value) || 0;
-        actualDeduct = Math.min(Math.max(actualDeduct, 0), activeAdv);
-
-        const taxRate = payroll.dedRate;
-        const draftTotals = getDraftTotals();
-        const draftAdjustments = {
-            deductions: draftTotals.deductions,
-            bonuses: draftTotals.bonuses,
-            retouch: draftTotals.retouch
-        };
-        const manualDeduction = draftTotals.deductionsTotal;
-        // ★ Ретушь и надбавки администратора не облагаются вычетом — исключаем их из базы.
-        const retouchAmount = Number(draftTotals.retouchAmount) || 0;
-        const bonusesAmount = Number(draftTotals.bonusesTotal) || 0;
-        const nonDeductibleAmount = retouchAmount + bonusesAmount;
-        const calculatedTotal = (Number(stats.total) || 0) + draftTotals.additionsTotal;
-        const calculatedAfterTax = calculatedTotal - getDeductionBase(calculatedTotal, retouchAmount, bonusesAmount) * taxRate;
-
-        // ★ Финальная сумма на руки: если админ ввёл вручную — берём её, иначе считаем автоматически
-        let finalPayToConfirm;
-        if (hasManualFinal) {
-            finalPayToConfirm = Math.round(manualFinalVal);
-        } else {
-            finalPayToConfirm = Math.round(Math.max(0, calculatedAfterTax - manualDeduction - actualDeduct));
+    const markPaidBtn = document.getElementById('markPaidBtn');
+    const cancelRequestBtn = document.getElementById('cancelRequestBtn');
+    const resetActionButtons = () => {
+        if (markPaidBtn) {
+            markPaidBtn.disabled = false;
+            markPaidBtn.dataset.busy = '';
+            markPaidBtn.textContent = '✅ Оплачено';
         }
-
-        // ★ Без ручного переопределения сохраняем точное начисление (без обратного пересчёта с округлением)
-        let finalTotal = calculatedTotal;
-        let wasOverridden = false;
-        if (hasManualFinal) {
-            // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
-            const finalAfterTax = finalPayToConfirm + actualDeduct + manualDeduction;
-            const rateLeft = 1 - taxRate;
-            finalTotal = rateLeft > 0
-                ? (finalAfterTax - nonDeductibleAmount * taxRate) / rateLeft
-                : finalAfterTax;
-            wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
+        if (cancelRequestBtn) {
+            cancelRequestBtn.disabled = false;
+            cancelRequestBtn.dataset.busy = '';
+            cancelRequestBtn.textContent = '❌ Отменить';
         }
-        const percentDeductionToStore = taxRate > 0
-            ? Math.round(getDeductionBase(finalTotal, retouchAmount, bonusesAmount) * taxRate)
-            : 0;
+    };
 
-        const remainingAdv = Math.max(0, activeAdv - actualDeduct);
-
-        let confirmText = `✅ Подтвердить выплату ${finalPayToConfirm.toLocaleString()} ₽?\n\n`;
-        if (wasOverridden) {
-            confirmText += `⚠️ Сумма изменена вручную:\n` +
-                           `   Автоматически: ${Math.round(calculatedTotal).toLocaleString()} ₽\n` +
-                           `   Стало: ${Math.round(finalTotal).toLocaleString()} ₽ (до вычета)\n\n`;
-        }
-        confirmText += `Удержано аванса: ${actualDeduct.toLocaleString()} ₽\n` +
-                       `Остаток аванса: ${remainingAdv.toLocaleString()} ₽\n\n` +
-                       (remainingAdv > 0
-                           ? `⚠️ Остаток ${remainingAdv.toLocaleString()} ₽ перенесётся на будущие недели.`
-                           : `✅ Аванс будет полностью погашен.`);
-
-        if (!confirm(confirmText)) return;
-        
+    markPaidBtn.addEventListener('click', async () => {
+        if (markPaidBtn.dataset.busy === '1') return;
         try {
-            // ★ Сохраняем надбавки/вычеты/ретушь именно за эту неделю
-            const adjustmentPayload = toFirestoreAdjustments(draftAdjustments);
-            const adjustmentHasData = adjustmentPayload.deductions.length > 0
-                || adjustmentPayload.bonuses.length > 0
-                || (adjustmentPayload.retouch.enabled && adjustmentPayload.retouch.count > 0);
-            const adjustmentRef = doc(db, 'salaryAdjustments', `${request.employeeId}_${request.weekKey}`);
+            // ★ Финальная сумма к выплате: поле может быть пустым (тогда считаем автоматически).
+            // Непустое поле трактуем как ручной ввод администратора только если это корректное число.
+            const finalInputEl = document.getElementById('adminFinalPayInput');
+            const finalRaw = finalInputEl ? String(finalInputEl.value ?? '').trim() : '';
+            const manualFinalVal = finalRaw === '' ? NaN : Number(finalRaw);
+            const hasManualFinal = finalRaw !== '' && Number.isFinite(manualFinalVal) && manualFinalVal >= 0;
 
-            if (adjustmentHasData) {
-                await setDoc(adjustmentRef, {
-                    employeeId: request.employeeId,
-                    employeeName: request.employeeName,
-                    weekKey: request.weekKey,
-                    deductions: adjustmentPayload.deductions,
-                    bonuses: adjustmentPayload.bonuses,
-                    retouch: { ...adjustmentPayload.retouch, source: 'manual' },
-                    updatedAt: new Date().toISOString()
-                }, { merge: true });
-            } else {
-                try { await deleteDoc(adjustmentRef); } catch (e) { /* документа могло не быть */ }
-            }
+            // Удержание аванса
+            let actualDeduct = activeAdv;
+            const deductInputEl = document.getElementById('adminDeductInput');
+            if (deductInputEl) actualDeduct = parseFloat(deductInputEl.value) || 0;
+            actualDeduct = Math.min(Math.max(actualDeduct, 0), activeAdv);
 
-            await updateDoc(doc(db, 'salaryRequests', requestId), {
-                status: 'paid',
-                paidAt: new Date().toISOString(),
-                paidBy: currentUser?.email || 'admin',
-                paidAmount: Math.round(finalPayToConfirm),
-                deductAmount: actualDeduct,
-                // ★ Сохраняем фактическую и рассчитанную суммы для аудита
-                total: Math.round(finalTotal),
-                calculatedTotal: Math.round(calculatedTotal),
-                manualOverride: wasOverridden,
-                deductionApplied: hasDed,
-                deductRatePercent: payroll.dedRatePercent,
-                percentDeduction: percentDeductionToStore,
-                bonusesTotal: Math.round(draftTotals.bonusesTotal + draftTotals.retouchAmount),
-                manualDeductionsTotal: Math.round(manualDeduction),
-                retouchAmount: Math.round(draftTotals.retouchAmount),
-                retouchCount: draftTotals.retouch.count,
-                retouchRate: draftTotals.retouch.rate,
-                bonuses: draftTotals.bonuses,
+            const taxRate = payroll.dedRate;
+            const draftTotals = getDraftTotals();
+            const draftAdjustments = {
                 deductions: draftTotals.deductions,
-                adjustments: draftAdjustments
-            });
-            await logAction('salary_paid', { 
-                employeeName: request.employeeName, 
-                amount: Math.round(finalPayToConfirm),
-                deductedAdvance: actualDeduct
-            });
+                bonuses: draftTotals.bonuses,
+                retouch: draftTotals.retouch
+            };
+            const manualDeduction = draftTotals.deductionsTotal;
+            // ★ Ретушь и надбавки администратора не облагаются вычетом — исключаем их из базы.
+            const retouchAmount = Number(draftTotals.retouchAmount) || 0;
+            const bonusesAmount = Number(draftTotals.bonusesTotal) || 0;
+            const nonDeductibleAmount = retouchAmount + bonusesAmount;
+            const calculatedTotal = (Number(stats.total) || 0) + draftTotals.additionsTotal;
+            const calculatedAfterTax = calculatedTotal - getDeductionBase(calculatedTotal, retouchAmount, bonusesAmount) * taxRate;
 
-            // Уведомление сотруднику о выплате
-            createNotification({
-                audience: 'employee',
-                employeeId: request.employeeId,
-                type: 'salary_paid',
-                title: 'Зарплата выплачена',
-                body: `${request.employeeName}: ${Math.round(finalPayToConfirm).toLocaleString('ru-RU')} ₽ за неделю${request.weekKey ? ' ' + request.weekKey : ''}.`,
-                url: 'employee-view.html'
-            });
-            
-            // ★ ЧАСТИЧНОЕ СПИСАНИЕ АВАНСА
-            if (actualDeduct > 0 && allAdvances[request.employeeId]?.list) {
-                let remainingToDeduct = actualDeduct;
-                
-                for (const adv of allAdvances[request.employeeId].list) {
-                    if (remainingToDeduct <= 0) break;
-                    
-                    const advRemaining = adv.remainingAmount !== undefined ? adv.remainingAmount : adv.amount;
-                    if (advRemaining <= 0) continue;
-
-                    const deductFromThis = Math.min(advRemaining, remainingToDeduct);
-                    const newRemaining = advRemaining - deductFromThis;
-                    
-                    await updateDoc(doc(db, 'salaryAdvances', adv.id), {
-                        remainingAmount: newRemaining,
-                        // Если остаток 0 — закрываем
-                        status: newRemaining === 0 ? 'repaid' : 'active',
-                        repaidAt: newRemaining === 0 ? new Date().toISOString() : null
-                    });
-                    
-                    remainingToDeduct -= deductFromThis;
-                }
+            // ★ Финальная сумма на руки: если админ ввёл вручную — берём её, иначе считаем автоматически
+            let finalPayToConfirm;
+            if (hasManualFinal) {
+                finalPayToConfirm = Math.round(manualFinalVal);
+            } else {
+                finalPayToConfirm = Math.round(Math.max(0, calculatedAfterTax - manualDeduction - actualDeduct));
             }
 
-            modal.classList.remove('active');
-            // ★ Добавляем инфу про перенос в уведомление
-            const notifText = remainingAdv > 0 
-                ? `✅ Выплачено! Остаток аванса ${remainingAdv.toLocaleString()} ₽ перенесён на след. недели.`
-                : `✅ Выплата ${request.employeeName} подтверждена!`;
-            showNotification(notifText);
-            
-            renderSalary();
-            renderRequestsBanner();
+            // ★ Без ручного переопределения сохраняем точное начисление (без обратного пересчёта с округлением)
+            let finalTotal = calculatedTotal;
+            let wasOverridden = false;
+            if (hasManualFinal) {
+                // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
+                const finalAfterTax = finalPayToConfirm + actualDeduct + manualDeduction;
+                const rateLeft = 1 - taxRate;
+                finalTotal = rateLeft > 0
+                    ? (finalAfterTax - nonDeductibleAmount * taxRate) / rateLeft
+                    : finalAfterTax;
+                wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
+            }
+            const percentDeductionToStore = taxRate > 0
+                ? Math.round(getDeductionBase(finalTotal, retouchAmount, bonusesAmount) * taxRate)
+                : 0;
+
+            const remainingAdv = Math.max(0, activeAdv - actualDeduct);
+
+            let confirmText = `✅ Подтвердить выплату ${finalPayToConfirm.toLocaleString()} ₽?\n\n`;
+            if (wasOverridden) {
+                confirmText += `⚠️ Сумма изменена вручную:\n` +
+                               `   Автоматически: ${Math.round(calculatedTotal).toLocaleString()} ₽\n` +
+                               `   Стало: ${Math.round(finalTotal).toLocaleString()} ₽ (до вычета)\n\n`;
+            }
+            confirmText += `Удержано аванса: ${actualDeduct.toLocaleString()} ₽\n` +
+                           `Остаток аванса: ${remainingAdv.toLocaleString()} ₽\n\n` +
+                           (remainingAdv > 0
+                               ? `⚠️ Остаток ${remainingAdv.toLocaleString()} ₽ перенесётся на будущие недели.`
+                               : `✅ Аванс будет полностью погашен.`);
+
+            // ★ Подтверждение рисуем внутри модалки (window.confirm могут блокировать браузеры/webview)
+            const confirmed = await showInlineConfirm(confirmText, {
+                confirmLabel: `✅ Подтвердить выплату ${finalPayToConfirm.toLocaleString()} ₽`
+            });
+            if (!confirmed) return;
+
+            markPaidBtn.dataset.busy = '1';
+            markPaidBtn.disabled = true;
+            markPaidBtn.textContent = '⏳ Выплата...';
+            if (cancelRequestBtn) cancelRequestBtn.disabled = true;
+
+            try {
+                // ★ Сохраняем надбавки/вычеты/ретушь именно за эту неделю
+                const adjustmentPayload = toFirestoreAdjustments(draftAdjustments);
+                const adjustmentHasData = adjustmentPayload.deductions.length > 0
+                    || adjustmentPayload.bonuses.length > 0
+                    || (adjustmentPayload.retouch.enabled && adjustmentPayload.retouch.count > 0);
+                const adjustmentRef = doc(db, 'salaryAdjustments', `${request.employeeId}_${request.weekKey}`);
+
+                if (adjustmentHasData) {
+                    await setDoc(adjustmentRef, {
+                        employeeId: request.employeeId,
+                        employeeName: request.employeeName,
+                        weekKey: request.weekKey,
+                        deductions: adjustmentPayload.deductions,
+                        bonuses: adjustmentPayload.bonuses,
+                        retouch: { ...adjustmentPayload.retouch, source: 'manual' },
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
+                } else {
+                    try { await deleteDoc(adjustmentRef); } catch (e) { /* документа могло не быть */ }
+                }
+
+                await updateDoc(doc(db, 'salaryRequests', requestId), {
+                    status: 'paid',
+                    paidAt: new Date().toISOString(),
+                    paidBy: currentUser?.email || 'admin',
+                    paidAmount: Math.round(finalPayToConfirm),
+                    deductAmount: actualDeduct,
+                    // ★ Сохраняем фактическую и рассчитанную суммы для аудита
+                    total: Math.round(finalTotal),
+                    calculatedTotal: Math.round(calculatedTotal),
+                    manualOverride: wasOverridden,
+                    deductionApplied: hasDed,
+                    deductRatePercent: payroll.dedRatePercent,
+                    percentDeduction: percentDeductionToStore,
+                    bonusesTotal: Math.round(draftTotals.bonusesTotal + draftTotals.retouchAmount),
+                    manualDeductionsTotal: Math.round(manualDeduction),
+                    retouchAmount: Math.round(draftTotals.retouchAmount),
+                    retouchCount: draftTotals.retouch.count,
+                    retouchRate: draftTotals.retouch.rate,
+                    bonuses: draftTotals.bonuses,
+                    deductions: draftTotals.deductions,
+                    adjustments: draftAdjustments
+                });
+                await logAction('salary_paid', { 
+                    employeeName: request.employeeName, 
+                    amount: Math.round(finalPayToConfirm),
+                    deductedAdvance: actualDeduct
+                });
+
+                // Уведомление сотруднику о выплате
+                createNotification({
+                    audience: 'employee',
+                    employeeId: request.employeeId,
+                    type: 'salary_paid',
+                    title: 'Зарплата выплачена',
+                    body: `${request.employeeName}: ${Math.round(finalPayToConfirm).toLocaleString('ru-RU')} ₽ за неделю${request.weekKey ? ' ' + request.weekKey : ''}.`,
+                    url: 'employee-view.html'
+                });
+                
+                // ★ ЧАСТИЧНОЕ СПИСАНИЕ АВАНСА
+                if (actualDeduct > 0 && allAdvances[request.employeeId]?.list) {
+                    let remainingToDeduct = actualDeduct;
+                    
+                    for (const adv of allAdvances[request.employeeId].list) {
+                        if (remainingToDeduct <= 0) break;
+                        
+                        const advRemaining = adv.remainingAmount !== undefined ? adv.remainingAmount : adv.amount;
+                        if (advRemaining <= 0) continue;
+
+                        const deductFromThis = Math.min(advRemaining, remainingToDeduct);
+                        const newRemaining = advRemaining - deductFromThis;
+                        
+                        await updateDoc(doc(db, 'salaryAdvances', adv.id), {
+                            remainingAmount: newRemaining,
+                            // Если остаток 0 — закрываем
+                            status: newRemaining === 0 ? 'repaid' : 'active',
+                            repaidAt: newRemaining === 0 ? new Date().toISOString() : null
+                        });
+                        
+                        remainingToDeduct -= deductFromThis;
+                    }
+                }
+
+                modal.classList.remove('active');
+                // ★ Добавляем инфу про перенос в уведомление
+                const notifText = remainingAdv > 0 
+                    ? `✅ Выплачено! Остаток аванса ${remainingAdv.toLocaleString()} ₽ перенесён на след. недели.`
+                    : `✅ Выплата ${request.employeeName} подтверждена!`;
+                showNotification(notifText);
+                
+                renderSalary();
+                renderRequestsBanner();
+            } catch (error) {
+                console.error('Ошибка выплаты:', error);
+                showNotification('❌ Ошибка: ' + (error?.message || String(error)), true);
+                resetActionButtons();
+            }
         } catch (error) {
-            showNotification('❌ Ошибка: ' + error.message, true);
+            console.error('Ошибка подготовки выплаты:', error);
+            showNotification('❌ Ошибка: ' + (error?.message || String(error)), true);
         }
     });
     
     // ★ Логика отмены запроса
-    document.getElementById('cancelRequestBtn').addEventListener('click', async () => {
+    cancelRequestBtn.addEventListener('click', async () => {
+        if (cancelRequestBtn.dataset.busy === '1') return;
         const isPaid = request.status === 'paid';
         const confirmMsg = isPaid 
             ? '⚠️ Эта выплата уже подтверждена!\n\nОтменить её, вернуть в статус «Ожидает» и восстановить списанный аванс?'
             : '❌ Отменить этот запрос на ЗП?\n\nОн будет полностью удалён из системы.';
-            
-        if (!confirm(confirmMsg)) return;
+
+        const confirmed = await showInlineConfirm(confirmMsg, {
+            confirmLabel: isPaid ? '🔄 Вернуть в «Ожидает»' : '🗑️ Удалить запрос',
+            cancelLabel: 'Назад',
+            danger: true
+        });
+        if (!confirmed) return;
+
+        cancelRequestBtn.dataset.busy = '1';
+        cancelRequestBtn.disabled = true;
+        cancelRequestBtn.textContent = '⏳...';
+        if (markPaidBtn) markPaidBtn.disabled = true;
         
         try {
             if (isPaid) {
@@ -3655,7 +3799,8 @@ window.showRequestDetails = function(requestId) {
             renderRequestsBanner();
         } catch (error) {
             console.error(error);
-            showNotification('❌ Ошибка отмены: ' + error.message, true);
+            showNotification('❌ Ошибка отмены: ' + (error?.message || String(error)), true);
+            resetActionButtons();
         }
     });
 
@@ -3687,7 +3832,13 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
         useAdvance: false
     });
 
-    if (!confirm(`💸 Создать выплату для "${emp.name}" за ${weekRange}?\n\nНачислено: ${Math.round(payroll.grossTotal).toLocaleString()} ₽\nК выплате: ${Math.round(payroll.netValue).toLocaleString()} ₽\nДней: ${days}, Часов: ${totalHours.toFixed(1)}\n\nПосле этого откроется окно подтверждения, где можно удержать аванс.`)) return;
+    // ★ Подтверждение рисуем внутри приложения (window.confirm могут блокировать браузеры/webview)
+    const confirmed = await showAppConfirm({
+        title: '💸 Создание выплаты',
+        message: `Создать выплату для «${emp.name}» за ${weekRange}?\n\nНачислено: ${Math.round(payroll.grossTotal).toLocaleString()} ₽\nК выплате: ${Math.round(payroll.netValue).toLocaleString()} ₽\nДней: ${days}, Часов: ${totalHours.toFixed(1)}\n\nПосле этого откроется окно подтверждения, где можно удержать аванс.`,
+        confirmLabel: '💸 Создать выплату'
+    });
+    if (!confirmed) return;
 
     try {
         // Создаём запрос со статусом pending (имитация того, что сотрудник запросил)
@@ -3719,13 +3870,36 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
         });
 
         showNotification('✅ Выплата создана. Открываем окно подтверждения...');
-        
-        // Небольшая задержка, чтобы onSnapshot успел подхватить новый запрос
-        setTimeout(() => {
-            window.showRequestDetails(docRef.id);
-        }, 600);
+
+        // ★ Ждём, пока onSnapshot подхватит новый запрос, и только потом открываем модалку.
+        // Раньше был фиксированный setTimeout(600ms) — на медленной сети запрос не успевал
+        // появиться в allRequests, и showRequestDetails писал «Запрос не найден».
+        const targetKey = employeeId + '_' + weekKey;
+        const findCreated = () => {
+            const direct = allRequests[targetKey];
+            if (direct && direct.id === docRef.id) return direct;
+            return Object.values(allRequests).find(r => r.id === docRef.id) || null;
+        };
+        let waited = 0;
+        const POLL_STEP = 150;
+        const POLL_MAX = 6000;
+        const tryOpen = () => {
+            if (findCreated()) {
+                window.showRequestDetails(docRef.id);
+                return;
+            }
+            waited += POLL_STEP;
+            if (waited >= POLL_MAX) {
+                showNotification('⚠️ Запрос создан, но не удалось открыть окно подтверждения. Обновите страницу и нажмите «💰 ЗП».', true);
+                renderSalary();
+                renderRequestsBanner();
+                return;
+            }
+            setTimeout(tryOpen, POLL_STEP);
+        };
+        setTimeout(tryOpen, POLL_STEP);
     } catch (e) {
-        showNotification('❌ Ошибка: ' + e.message, true);
+        showNotification('❌ Ошибка: ' + (e?.message || String(e)), true);
     }
 };
 
