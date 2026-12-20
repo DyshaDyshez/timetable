@@ -116,7 +116,72 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
             scheduleTableReady = true;
             renderSchedule();
         }
+        if (btn.dataset.tab === 'settings') loadGlobalBitrixSettings();
     });
+});
+
+// ============================================
+// ★ ГЛОБАЛЬНЫЕ НАСТРОЙКИ (вкладка «Настройки»)
+// ============================================
+async function loadGlobalBitrixSettings() {
+    const checkbox = document.getElementById('payslipImageEnabled');
+    const statusEl = document.getElementById('payslipToggleStatus');
+    if (!checkbox || !statusEl) return;
+
+    checkbox.disabled = true;
+    statusEl.className = 'settings-toggle-sub';
+    statusEl.textContent = 'Загрузка...';
+
+    try {
+        const snap = await getDoc(doc(db, 'settings', 'bitrix24'));
+        const data = snap.exists() ? snap.data() : {};
+        const enabled = data.payslipImageEnabled !== false; // по умолчанию включено
+        checkbox.checked = enabled;
+        checkbox.disabled = false;
+        statusEl.className = 'settings-toggle-sub ' + (enabled ? 'on' : 'off');
+        statusEl.textContent = enabled
+            ? 'Включено — ведомость отправляется картинкой'
+            : 'Выключено — отправляется только текст';
+    } catch (error) {
+        console.error('Ошибка загрузки глобальных настроек:', error);
+        statusEl.className = 'settings-toggle-sub off';
+        statusEl.textContent = 'Не удалось загрузить настройку';
+    }
+}
+
+document.getElementById('payslipImageEnabled')?.addEventListener('change', async (e) => {
+    const checkbox = e.target;
+    const statusEl = document.getElementById('payslipToggleStatus');
+    const enabled = checkbox.checked;
+
+    checkbox.disabled = true;
+    try {
+        await setDoc(doc(db, 'settings', 'bitrix24'), {
+            payslipImageEnabled: enabled,
+            payslipImageEnabledUpdatedAt: new Date().toISOString()
+        }, { merge: true });
+
+        if (statusEl) {
+            statusEl.className = 'settings-toggle-sub ' + (enabled ? 'on' : 'off');
+            statusEl.textContent = enabled
+                ? 'Включено — ведомость отправляется картинкой'
+                : 'Выключено — отправляется только текст';
+        }
+        showNotification(enabled
+            ? '✅ Ведомость картинкой включена'
+            : '✅ Ведомость картинкой выключена');
+        logAction('settings_changed', { globalSettings: { payslipImageEnabled: enabled } });
+    } catch (error) {
+        console.error('Ошибка сохранения глобальной настройки:', error);
+        checkbox.checked = !enabled; // откат
+        if (statusEl) {
+            statusEl.className = 'settings-toggle-sub off';
+            statusEl.textContent = 'Ошибка сохранения — попробуйте ещё раз';
+        }
+        showNotification('❌ Не удалось сохранить настройку: ' + (error?.message || error), true);
+    } finally {
+        checkbox.disabled = false;
+    }
 });
 
 // ============================================

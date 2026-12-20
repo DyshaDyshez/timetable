@@ -2226,36 +2226,43 @@ async function sendBitrixSalaryRequestNotification({
         }
 
         // ★ 1. Пробуем отправить картинку «Расчётная ведомость» (PNG) с подписью
-        try {
-            const roleInfo = getRoleByKey(requestSettings?.role);
-            const payslip = buildPayslipImageData({
-                employeeName,
-                weekKey,
-                weekRange,
-                stats,
-                adjustmentTotals,
-                settings: requestSettings || settings,
-                grossTotal,
-                percentDeduction,
-                dedRatePercent,
-                hasDeduction,
-                deductAmount: safeDeduct,
-                totalAdvances,
-                netPay: safePay,
-                roleLabel: roleInfo?.label || '',
-                isLayoutsReporter: canReportLayouts(requestSettings?.role)
-            });
-            console.log(`🧾 Ведомость PNG: ${payslip.width}×${payslip.height}, ~${Math.round(payslip.sizeBytes / 1024)} КБ`);
+        // (можно выключить тумблером в админ-панели → вкладка «Настройки»)
+        const payslipImageEnabled = bitrixData.payslipImageEnabled !== false;
+        if (!payslipImageEnabled) {
+            console.log('ℹ️ Отправка ведомости картинкой выключена в настройках — отправляем текстом');
+        }
+        if (payslipImageEnabled) {
+            try {
+                const roleInfo = getRoleByKey(requestSettings?.role);
+                const payslip = buildPayslipImageData({
+                    employeeName,
+                    weekKey,
+                    weekRange,
+                    stats,
+                    adjustmentTotals,
+                    settings: requestSettings || settings,
+                    grossTotal,
+                    percentDeduction,
+                    dedRatePercent,
+                    hasDeduction,
+                    deductAmount: safeDeduct,
+                    totalAdvances,
+                    netPay: safePay,
+                    roleLabel: roleInfo?.label || '',
+                    isLayoutsReporter: canReportLayouts(requestSettings?.role)
+                });
+                console.log(`🧾 Ведомость PNG: ${payslip.width}×${payslip.height}, ~${Math.round(payslip.sizeBytes / 1024)} КБ`);
 
-            await sendBitrixFileToChat(webhook, {
-                dialogId: chatId,
-                base64: payslip.base64,
-                fileName: payslip.fileName,
-                message
-            });
-            return;
-        } catch (imageError) {
-            console.warn('⚠️ Не удалось отправить ведомость картинкой в Битрикс, отправляем текстом:', imageError);
+                await sendBitrixFileToChat(webhook, {
+                    dialogId: chatId,
+                    base64: payslip.base64,
+                    fileName: payslip.fileName,
+                    message
+                });
+                return;
+            } catch (imageError) {
+                console.warn('⚠️ Не удалось отправить ведомость картинкой в Битрикс, отправляем текстом:', imageError);
+            }
         }
 
         // ★ 2. Fallback — обычное текстовое сообщение

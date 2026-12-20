@@ -1550,6 +1550,108 @@
 .self-employment-btn.active:hover { background: rgba(62,207,168,.24); }
 .self-employment-btn.active:focus-visible { outline-color: var(--teal); }
 
+        /* ★ НАСТРОЙКИ: глобальные тумблеры */
+        .settings-card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            padding: 18px;
+            margin-top: 16px;
+        }
+        .settings-card-title {
+            font-size: .95rem;
+            font-weight: 800;
+            color: var(--amber);
+            margin-bottom: 6px;
+        }
+        .settings-card-desc {
+            font-size: .78rem;
+            color: var(--mut);
+            line-height: 1.5;
+            margin-bottom: 14px;
+        }
+        .settings-card-desc code {
+            font-family: var(--mono);
+            font-size: .75rem;
+            color: var(--teal);
+        }
+        .settings-toggle-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            background: rgba(255,255,255,.03);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 14px 16px;
+        }
+        .settings-toggle-text { min-width: 0; }
+        .settings-toggle-title {
+            font-size: .88rem;
+            font-weight: 700;
+            color: var(--txt);
+            margin-bottom: 3px;
+        }
+        .settings-toggle-sub {
+            font-size: .72rem;
+            color: var(--mut);
+            line-height: 1.4;
+        }
+        .settings-toggle-sub.on { color: var(--teal); }
+        .settings-toggle-sub.off { color: var(--amber); }
+        .toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 52px;
+            height: 30px;
+            flex: 0 0 52px;
+            cursor: pointer;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+            position: absolute;
+        }
+        .toggle-slider {
+            position: absolute;
+            inset: 0;
+            background: rgba(255,255,255,.12);
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            transition: background .2s, border-color .2s, box-shadow .2s;
+        }
+        .toggle-slider::before {
+            content: '';
+            position: absolute;
+            width: 22px;
+            height: 22px;
+            left: 3px;
+            top: 3px;
+            border-radius: 50%;
+            background: var(--mut);
+            transition: transform .2s, background .2s;
+        }
+        .toggle-switch input:checked + .toggle-slider {
+            background: rgba(62,207,168,.25);
+            border-color: var(--teal);
+            box-shadow: 0 0 0 1px rgba(62,207,168,.2) inset;
+        }
+        .toggle-switch input:checked + .toggle-slider::before {
+            transform: translateX(22px);
+            background: var(--teal);
+        }
+        .toggle-switch input:focus-visible + .toggle-slider {
+            outline: 2px solid var(--amber);
+            outline-offset: 2px;
+        }
+        .toggle-switch input:disabled + .toggle-slider {
+            opacity: .45;
+            cursor: wait;
+        }
+
         
     </style>
 </head>
@@ -1579,6 +1681,7 @@
             <button class="tab-btn active" data-tab="salary">💰 Зарплата</button>
             <button class="tab-btn" data-tab="attendance">📋 Посещаемость</button>
             <button class="tab-btn" data-tab="schedule">📅 Расписание</button>
+            <button class="tab-btn" data-tab="settings">⚙️ Настройки</button>
         </div>
 
         <!-- ЗАРПЛАТА -->
@@ -1634,6 +1737,28 @@
                 💡 Клик по дню (сегодня/будущее) — изменить статус. Прошлое — только просмотр.
             </div>
         </div>
+
+        <!-- НАСТРОЙКИ -->
+        <div class="tab-content" id="tabSettings">
+            <div class="settings-card">
+                <div class="settings-card-title">🧾 Расчётная ведомость в Битрикс24</div>
+                <div class="settings-card-desc">
+                    Когда сотрудник запрашивает зарплату, в чат Битрикс24 отправляется картинка
+                    «Расчётная ведомость» (PNG) с подписью. Если тумблер выключен — приходит только
+                    текстовое сообщение.
+                </div>
+                <div class="settings-toggle-row">
+                    <div class="settings-toggle-text">
+                        <div class="settings-toggle-title">Отправлять ведомость картинкой</div>
+                        <div class="settings-toggle-sub" id="payslipToggleStatus">Загрузка...</div>
+                    </div>
+                    <label class="toggle-switch" title="Включить / выключить отправку ведомости картинкой">
+                        <input type="checkbox" id="payslipImageEnabled" disabled>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- МОДАЛКА НАСТРОЕК -->
@@ -1685,7 +1810,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin-dashboard.js?v=20261220b"></script>
+    <script type="module" src="admin-dashboard.js?v=20261220c"></script>
     <script type="module" src="mobile-native.js"></script>
 </body>
 </html>
