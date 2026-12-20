@@ -17,7 +17,7 @@ import { initializeApp } from "./vendor/firebase/firebase-app.js";
 import { 
     initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
     collection, doc, getDocs, addDoc, updateDoc, deleteDoc, setDoc,
-    query, where, onSnapshot, getDoc
+    query, where, onSnapshot, getDoc, getDocFromServer
 } from "./vendor/firebase/firebase-firestore.js";
 import { 
     getAuth, 
@@ -95,6 +95,9 @@ onAuthStateChanged(auth, (user) => {
         });
         notificationCenterController = window.__notificationCenterController || null;
         startListening();
+        // Настройки хранятся в БД — подтягиваем их при входе, чтобы они
+        // действовали во всех браузерах, а не только после открытия вкладки
+        loadGlobalBitrixSettings();
     } else {
         const native = !!window.Capacitor?.isNativePlatform?.();
         window.location.href = native ? 'mobile.html' : 'index.html';
@@ -128,30 +131,33 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 // ============================================
 // ★ ГЛОБАЛЬНЫЕ НАСТРОЙКИ (вкладка «Настройки»)
 // ============================================
-// Кэш последнего выбора «ведомость картинкой» в localStorage:
-// нужен, чтобы состояние тумблера не «прыгало» и не терялось при
-// медленной/недоступной сети. Побеждает более свежая запись по времени.
-const PAYSLIP_CACHE_KEY = 'admin_payslipImageEnabledCache'; // { value:boolean, ts:ISO }
+// Источник истины — Firestore (settings/bitrix24), поэтому настройки
+// одинаковы во всех браузерах. Запись только merge, чтобы не затереть
+// webhook/chatId и другие поля документа. localStorage — лишь зеркало
+// для мгновенного отображения до ответа сервера / при отсутствии сети.
+const SETTINGS_DOC_PATH = ['settings', 'bitrix24'];
+const PAYSLIP_MIRROR_KEY = 'admin_payslipImageEnabled'; // 'true' | 'false'
+const LEGACY_PAYSLIP_CACHE_KEY = 'admin_payslipImageEnabledCache';
 
-function readPayslipCache() {
+let globalSettingsSaving = false; // идёт запись выбора пользователя
+let globalSettingsLoadSeq = 0;    // защита от устаревших ответов сервера
+
+try { localStorage.removeItem(LEGACY_PAYSLIP_CACHE_KEY); } catch (e) { /* не критично */ }
+
+function readBoolMirror(key) {
     try {
-        const raw = localStorage.getItem(PAYSLIP_CACHE_KEY);
-        if (!raw) return null;
-        const o = JSON.parse(raw);
-        if (!o || typeof o.value !== 'boolean') return null;
-        return { value: o.value, ts: o.ts || '' };
+        const v = localStorage.getItem(key);
+        return v === 'true' ? true : (v === 'false' ? false : null);
     } catch (e) { return null; }
 }
-function writePayslipCache(value, ts) {
-    try {
-        localStorage.setItem(PAYSLIP_CACHE_KEY, JSON.stringify({ value, ts: ts || new Date().toISOString() }));
-    } catch (e) { /* localStorage может быть недоступен — не критично */ }
+function writeMirror(key, value) {
+    try { localStorage.setItem(key, String(value)); } catch (e) { /* не критично */ }
 }
 
 function renderPayslipToggle(enabled, overrideText) {
     const checkbox = document.getElementById('payslipImageEnabled');
     const statusEl = document.getElementById('payslipToggleStatus');
-    if (checkbox) { checkbox.checked = !!enabled; checkbox.disabled = false; }
+    if (checkbox) checkbox.checked = !!enabled;
     if (statusEl) {
         statusEl.className = 'settings-toggle-sub ' + (enabled ? 'on' : 'off');
         statusEl.textContent = overrideText || (enabled
@@ -160,27 +166,83 @@ function renderPayslipToggle(enabled, overrideText) {
     }
 }
 
+// Сохранение части настроек в БД (merge — остальные поля не трогаем)
+async function saveGlobalSettings(patch, label) {
+    try {
+        await setDoc(doc(db, ...SETTINGS_DOC_PATH), patch, { merge: true });
+        return true;
+    } catch (error) {
+        console.error('Ошибка сохранения настроек в БД:', error);
+        showNotification('❌ Не удалось сохранить в БД (' + label + '): ' + (error?.message || error), true);
+        return false;
+    }
+}
+
+function applyGlobalSettings(data) {
+    // 1) Ведомость картинкой
+    const payslipEnabled = data.payslipImageEnabled !== false; // по умолчанию включено
+    renderPayslipToggle(payslipEnabled);
+    writeMirror(PAYSLIP_MIRROR_KEY, payslipEnabled);
+
+    // 2) Вычет аванса
+    if (typeof data.adminUseAdvanceInCalc === 'boolean') {
+        const nextAdvance = data.adminUseAdvanceInCalc;
+        const changed = useAdvanceInAdminCalc !== nextAdvance;
+        useAdvanceInAdminCalc = nextAdvance;
+        writeMirror('admin_useAdvanceInAdminCalc', nextAdvance);
+        if (changed) scheduleRender();
+    }
+    renderAdvanceToggle();
+
+    // 3) Вид посещаемости по умолчанию
+    if (data.attendanceViewMode === 'employee' || data.attendanceViewMode === 'day') {
+        const nextMode = data.attendanceViewMode;
+        const changed = attViewMode !== nextMode;
+        attViewMode = nextMode;
+        writeMirror('att_view_mode', nextMode);
+        if (changed && activeTab === 'attendance') renderAttendance();
+    }
+    renderAttendanceViewControl();
+}
+
 async function loadGlobalBitrixSettings() {
     const checkbox = document.getElementById('payslipImageEnabled');
     const statusEl = document.getElementById('payslipToggleStatus');
     const connEl = document.getElementById('bitrixConnStatus');
-    if (!checkbox || !statusEl) return;
 
-    // 1) Мгновенно показываем сохранённое значение (без «мигания загрузкой»)
-    const cache = readPayslipCache();
-    if (cache) {
-        renderPayslipToggle(cache.value);
-    } else {
-        checkbox.disabled = true;
-        statusEl.className = 'settings-toggle-sub';
-        statusEl.textContent = 'Загрузка...';
+    // Пока идёт сохранение выбора пользователя — не трогаем UI
+    if (globalSettingsSaving) return;
+    const seq = ++globalSettingsLoadSeq;
+
+    // 1) Мгновенно показываем зеркало последнего значения из БД (без «мигания»)
+    const mirrorPayslip = readBoolMirror(PAYSLIP_MIRROR_KEY);
+    if (checkbox && statusEl) {
+        if (mirrorPayslip !== null) {
+            renderPayslipToggle(mirrorPayslip);
+            checkbox.disabled = false;
+        } else {
+            checkbox.disabled = true;
+            statusEl.className = 'settings-toggle-sub';
+            statusEl.textContent = 'Загрузка...';
+        }
     }
+    renderAdvanceToggle();
+    renderAttendanceViewControl();
 
     try {
-        const snap = await getDoc(doc(db, 'settings', 'bitrix24'));
+        // 2) Читаем актуальное значение именно с сервера (не из локального кэша Firestore)
+        let snap;
+        try {
+            snap = await getDocFromServer(doc(db, ...SETTINGS_DOC_PATH));
+        } catch (serverError) {
+            console.warn('Настройки: сервер недоступен, читаем сохранённое в кэше:', serverError);
+            snap = await getDoc(doc(db, ...SETTINGS_DOC_PATH));
+        }
+
+        // Пока ждали ответ — пользователь уже переключил тумблер или вкладку открыли заново
+        if (seq !== globalSettingsLoadSeq || globalSettingsSaving) return;
+
         const data = snap.exists() ? snap.data() : {};
-        const serverEnabled = data.payslipImageEnabled !== false; // по умолчанию включено
-        const serverTs = data.payslipImageEnabledUpdatedAt || data.updatedAt || '';
 
         // Статус подключения Битрикс24 (секретный вебхук не показываем)
         if (connEl) {
@@ -193,31 +255,19 @@ async function loadGlobalBitrixSettings() {
             }
         }
 
-        // 2) Побеждает более свежая запись: серверная или локальная
-        const cacheTs = cache ? cache.ts : '';
-        const serverNewer = !cache || !cacheTs || (!!serverTs && serverTs > cacheTs);
-        if (serverNewer) {
-            renderPayslipToggle(serverEnabled);
-            writePayslipCache(serverEnabled, serverTs || new Date().toISOString());
-        } else {
-            // Локальный выбор новее сервера — показываем его и досинхронизируем на сервер
-            renderPayslipToggle(cache.value);
-            try {
-                await setDoc(doc(db, 'settings', 'bitrix24'), {
-                    payslipImageEnabled: cache.value,
-                    payslipImageEnabledUpdatedAt: cacheTs
-                }, { merge: true });
-            } catch (e) { /* тихо: повторим при следующем открытии вкладки */ }
-        }
+        applyGlobalSettings(data);
+        if (checkbox) checkbox.disabled = false;
     } catch (error) {
+        if (seq !== globalSettingsLoadSeq || globalSettingsSaving) return;
         console.error('Ошибка загрузки глобальных настроек:', error);
         if (connEl) {
             connEl.className = 'settings-hint bad';
             connEl.textContent = '⚠️ Не удалось проверить подключение Битрикс24';
         }
-        if (!cache) {
+        if (checkbox && mirrorPayslip === null) {
+            checkbox.disabled = false;
             statusEl.className = 'settings-toggle-sub off';
-            statusEl.textContent = 'Не удалось загрузить настройку';
+            statusEl.textContent = 'Не удалось загрузить настройку из БД';
         }
     }
 }
@@ -228,57 +278,73 @@ document.getElementById('payslipImageEnabled')?.addEventListener('change', async
     const enabled = checkbox.checked;
     const ts = new Date().toISOString();
 
-    // Оптимистично фиксируем выбор локально — он не потеряется даже при сбое сети
-    writePayslipCache(enabled, ts);
+    // Отменяем возможный незавершённый опрос сервера, чтобы он не перезаписал выбор
+    globalSettingsLoadSeq++;
+    globalSettingsSaving = true;
     checkbox.disabled = true;
     if (statusEl) {
         statusEl.className = 'settings-toggle-sub';
-        statusEl.textContent = 'Сохранение...';
+        statusEl.textContent = 'Сохранение в БД...';
     }
 
     try {
-        await setDoc(doc(db, 'settings', 'bitrix24'), {
+        await setDoc(doc(db, ...SETTINGS_DOC_PATH), {
             payslipImageEnabled: enabled,
             payslipImageEnabledUpdatedAt: ts
         }, { merge: true });
 
+        writeMirror(PAYSLIP_MIRROR_KEY, enabled);
         renderPayslipToggle(enabled);
         showNotification(enabled
             ? '✅ Ведомость картинкой включена'
             : '✅ Ведомость картинкой выключена');
         logAction('settings_changed', { globalSettings: { payslipImageEnabled: enabled } });
     } catch (error) {
-        console.error('Ошибка сохранения глобальной настройки:', error);
-        // Не откатываем выбор — оставляем его локально, чтобы состояние оставалось стабильным
+        console.error('Ошибка сохранения настройки в БД:', error);
+        // Тумблер не откатываем — состояние остаётся до ручного изменения,
+        // но честно сообщаем, что в БД не сохранилось
         renderPayslipToggle(enabled, (enabled ? 'Включено' : 'Выключено')
-            + ' — сохранено на этом устройстве, синхронизация с сервером не удалась');
-        showNotification('⚠️ Настройка сохранена на этом устройстве, но не синхронизирована с сервером: '
-            + (error?.message || error), true);
+            + ' — не удалось сохранить в БД, попробуйте ещё раз');
+        showNotification('❌ Не удалось сохранить настройку в БД: ' + (error?.message || error), true);
     } finally {
+        globalSettingsSaving = false;
         checkbox.disabled = false;
     }
 });
 
-// ---- Настройки: аванс и вид посещаемости (хранятся в этом браузере) ----
-function renderAdvanceToggle() {
+// ---- Настройки: аванс и вид посещаемости (хранятся в БД, как и ведомость) ----
+function renderAdvanceToggle(overrideText) {
     const cb = document.getElementById('adminAdvanceEnabled');
     const status = document.getElementById('advanceToggleStatus');
     if (cb) cb.checked = !!useAdvanceInAdminCalc;
     if (status) {
         status.className = 'settings-toggle-sub ' + (useAdvanceInAdminCalc ? 'on' : 'off');
-        status.textContent = useAdvanceInAdminCalc
+        status.textContent = overrideText || (useAdvanceInAdminCalc
             ? 'Включено — аванс вычитается из суммы к выплате'
-            : 'Выключено — аванс показывается, но не вычитается';
+            : 'Выключено — аванс показывается, но не вычитается');
     }
 }
 
-document.getElementById('adminAdvanceEnabled')?.addEventListener('change', (e) => {
-    const checked = e.target.checked;
+document.getElementById('adminAdvanceEnabled')?.addEventListener('change', async (e) => {
+    const cb = e.target;
+    const checked = cb.checked;
+    cb.disabled = true;
     useAdvanceInAdminCalc = checked;
-    localStorage.setItem('admin_useAdvanceInCalc', String(checked));
-    renderAdvanceToggle();
+    writeMirror('admin_useAdvanceInAdminCalc', checked);
+    renderAdvanceToggle('Сохранение в БД...');
     if (activeTab === 'salary') renderSalary();
-    showNotification(checked ? '✅ Аванс будет вычитаться' : '✅ Аванс не вычитается');
+    try {
+        const ok = await saveGlobalSettings({ adminUseAdvanceInAdminCalc: checked }, 'вычет аванса');
+        if (ok) {
+            renderAdvanceToggle();
+            showNotification(checked ? '✅ Аванс будет вычитаться' : '✅ Аванс не вычитается');
+        } else {
+            renderAdvanceToggle((checked ? 'Включено' : 'Выключено')
+                + ' — не удалось сохранить в БД, попробуйте ещё раз');
+        }
+    } finally {
+        cb.disabled = false;
+    }
 });
 
 function renderAttendanceViewControl() {
@@ -286,21 +352,47 @@ function renderAttendanceViewControl() {
     if (sel) sel.value = attViewMode === 'employee' ? 'employee' : 'day';
 }
 
-document.getElementById('attendanceViewSelect')?.addEventListener('change', (e) => {
-    const mode = e.target.value === 'employee' ? 'employee' : 'day';
-    window.setAttViewMode(mode);
-    showNotification('✅ Вид посещаемости сохранён');
+document.getElementById('attendanceViewSelect')?.addEventListener('change', async (e) => {
+    const sel = e.target;
+    const mode = sel.value === 'employee' ? 'employee' : 'day';
+    sel.disabled = true;
+    attViewMode = mode;
+    writeMirror('att_view_mode', mode);
+    if (activeTab === 'attendance') renderAttendance();
+    try {
+        const ok = await saveGlobalSettings({ attendanceViewMode: mode }, 'вид посещаемости');
+        if (ok) showNotification('✅ Вид посещаемости сохранён в БД');
+    } finally {
+        sel.disabled = false;
+    }
 });
 
-document.getElementById('resetLocalSettingsBtn')?.addEventListener('click', () => {
-    localStorage.removeItem('admin_useAdvanceInCalc');
-    localStorage.removeItem('att_view_mode');
-    useAdvanceInAdminCalc = true;
-    attViewMode = 'day';
-    renderAdvanceToggle();
-    renderAttendanceViewControl();
-    if (activeTab === 'salary') renderSalary();
-    showNotification('✅ Настройки этого браузера сброшены');
+document.getElementById('resetSettingsBtn')?.addEventListener('click', async () => {
+    if (!confirm('Сбросить все настройки к значениям по умолчанию?\nЭто сохранится в БД и применится во всех браузерах.')) return;
+    const btn = document.getElementById('resetSettingsBtn');
+    if (btn) btn.disabled = true;
+    try {
+        const ok = await saveGlobalSettings({
+            payslipImageEnabled: true,
+            payslipImageEnabledUpdatedAt: new Date().toISOString(),
+            adminUseAdvanceInAdminCalc: true,
+            attendanceViewMode: 'day'
+        }, 'сброс настроек');
+        if (!ok) return;
+        useAdvanceInAdminCalc = true;
+        attViewMode = 'day';
+        writeMirror(PAYSLIP_MIRROR_KEY, true);
+        writeMirror('admin_useAdvanceInAdminCalc', true);
+        writeMirror('att_view_mode', 'day');
+        renderPayslipToggle(true);
+        renderAdvanceToggle();
+        renderAttendanceViewControl();
+        scheduleRender();
+        if (activeTab === 'attendance') renderAttendance();
+        showNotification('✅ Настройки сброшены к значениям по умолчанию');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
 });
 
 function initSettingsTab() {
@@ -993,6 +1085,13 @@ window.setAttViewMode = function(mode) {
     attViewMode = mode;
     localStorage.setItem('att_view_mode', mode);
     renderAttendance();
+    renderAttendanceViewControl();
+    // Сохраняем выбор в БД, чтобы он действовал во всех браузерах
+    setDoc(doc(db, 'settings', 'bitrix24'), { attendanceViewMode: mode }, { merge: true })
+        .catch((error) => {
+            console.error('Ошибка сохранения вида посещаемости в БД:', error);
+            showNotification('❌ Не удалось сохранить вид посещаемости в БД: ' + (error?.message || error), true);
+        });
 };
 
 function renderAttendance() {
@@ -4128,8 +4227,15 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
 // ★ Переключатель аванса
 window.toggleAdminAdvance = function(isChecked) {
     useAdvanceInAdminCalc = isChecked;
-    localStorage.setItem('admin_useAdvanceInCalc', isChecked); // ★ Сохраняем выбор
+    localStorage.setItem('admin_useAdvanceInAdminCalc', isChecked); // зеркало для мгновенного рендера
     renderSalary();
+    renderAdvanceToggle();
+    // Сохраняем выбор в БД, чтобы он действовал во всех браузерах
+    setDoc(doc(db, 'settings', 'bitrix24'), { adminUseAdvanceInAdminCalc: !!isChecked }, { merge: true })
+        .catch((error) => {
+            console.error('Ошибка сохранения настройки аванса в БД:', error);
+            showNotification('❌ Не удалось сохранить настройку аванса в БД: ' + (error?.message || error), true);
+        });
 };
 
 console.log('✅ Админ-панель загружена');

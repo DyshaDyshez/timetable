@@ -1783,7 +1783,7 @@
                 <div class="settings-card-desc">
                     Когда сотрудник запрашивает зарплату, в чат Битрикс24 отправляется картинка
                     «Расчётная ведомость» (PNG) с подписью. Если тумблер выключен — приходит только
-                    текстовое сообщение.
+                    текстовое сообщение. Настройка хранится в базе данных и действует во всех браузерах.
                 </div>
                 <div class="settings-toggle-row">
                     <div class="settings-toggle-text">
@@ -1802,7 +1802,7 @@
                 <div class="settings-card-title">💰 Авансы в расчёте зарплаты</div>
                 <div class="settings-card-desc">
                     Учитывать активный аванс сотрудника при расчёте колонки «К выплате».
-                    Настройка запоминается в этом браузере и не влияет на других администраторов.
+                    Настройка хранится в базе данных и действует во всех браузерах.
                 </div>
                 <div class="settings-toggle-row">
                     <div class="settings-toggle-text">
@@ -1821,7 +1821,7 @@
                 <div class="settings-card-desc">
                     Как показывать посещаемость по умолчанию при открытии вкладки.
                     «По дням» — список дней, «По сотрудникам» — сводка по людям.
-                    Настройка запоминается в этом браузере.
+                    Настройка хранится в базе данных и действует во всех браузерах.
                 </div>
                 <div class="settings-toggle-row">
                     <div class="settings-toggle-text">
@@ -1836,12 +1836,12 @@
             </div>
 
             <div class="settings-card">
-                <div class="settings-card-title">🧹 Настройки этого браузера</div>
+                <div class="settings-card-title">🧹 Сброс настроек</div>
                 <div class="settings-card-desc">
-                    Сбросить локальные настройки (аванс и вид посещаемости) к значениям по умолчанию.
-                    Глобальные настройки Битрикс24 при этом не затрагиваются.
+                    Вернуть все настройки (ведомость картинкой, вычет аванса, вид посещаемости)
+                    к значениям по умолчанию. Изменение сохранится в базе данных и применится во всех браузерах.
                 </div>
-                <button class="settings-reset-btn" id="resetLocalSettingsBtn">Сбросить настройки этого браузера</button>
+                <button class="settings-reset-btn" id="resetSettingsBtn">Сбросить настройки к значениям по умолчанию</button>
             </div>
         </div>
     </div>
@@ -1895,7 +1895,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin-dashboard.js?v=20261220f"></script>
+    <script type="module" src="admin-dashboard.js?v=20261221a"></script>
     <script type="module" src="mobile-native.js"></script>
 </body>
 </html>
