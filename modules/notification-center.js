@@ -113,12 +113,23 @@ function fmtTime(iso) {
     });
 }
 
-export function initNotificationCenter({ audience, employeeId = '' } = {}) {
-    if (!audience || window.__notificationCenter) return;
+export function initNotificationCenter({ audience, employeeId = '', filterItem = null } = {}) {
+    if (!audience) return null;
+    if (window.__notificationCenter) return window.__notificationCenterController || null;
     window.__notificationCenter = true;
     injectStyles();
 
-    const state = { items: [], seen: new Set(), initialized: false };
+    const state = { items: [], rawItems: [], seen: new Set(), initialized: false };
+
+    function applyFilter(rawItems) {
+        if (typeof filterItem !== 'function') return rawItems;
+        try {
+            return rawItems.filter((n) => filterItem(n) !== false);
+        } catch (err) {
+            console.warn('notification filter:', err);
+            return rawItems;
+        }
+    }
 
     const isChipTarget = !document.querySelector('.header-actions');
     const btn = document.createElement('button');
@@ -193,20 +204,30 @@ export function initNotificationCenter({ audience, employeeId = '' } = {}) {
         }[c]));
     }
 
+    function refresh() {
+        state.items = applyFilter(state.rawItems);
+        render();
+    }
+
     listenNotifications({
         audience,
         employeeId,
         onItems: (items) => {
-            const newestUnread = items.find((n) => n.read !== true);
+            const visible = applyFilter(items);
+            const newestUnread = visible.find((n) => n.read !== true);
             if (state.initialized && newestUnread && !state.seen.has(newestUnread.id)) {
                 window.MobileApp?.toast?.(newestUnread.title || 'Уведомление', newestUnread.body || '');
             }
-            state.items = items;
-            items.forEach((n) => state.seen.add(n.id));
+            state.rawItems = items;
+            state.items = visible;
+            visible.forEach((n) => state.seen.add(n.id));
             state.initialized = true;
             render();
         }
     });
+
+    const controller = { refresh };
+    window.__notificationCenterController = controller;
 
     btn.addEventListener('click', () => {
         overlay.classList.add('open');
@@ -217,4 +238,6 @@ export function initNotificationCenter({ audience, employeeId = '' } = {}) {
     overlay.querySelector('#ncReadAll').addEventListener('click', async () => {
         await markAllNotificationsRead(state.items);
     });
+
+    return controller;
 }

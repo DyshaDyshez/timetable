@@ -41,7 +41,7 @@ import {
 } from './modules/adjustments.js?v=20261220';
 import { EMPLOYEE_ROLES, canReportLayouts, isSysadminRole } from './modules/roles.js?v=20261220';
 import { createNotification } from './modules/notifications.js';
-import { initNotificationCenter } from './modules/notification-center.js';
+import { initNotificationCenter } from './modules/notification-center.js?v=20261220e';
 
 
 
@@ -79,6 +79,7 @@ let renderTimeout = null;
 let isSaving = false;
 let scheduleTableReady = false;
 let activeTab = 'salary';
+let notificationCenterController = null;
 
 // ============================================
 // АВТОРИЗАЦИЯ
@@ -88,7 +89,11 @@ onAuthStateChanged(auth, (user) => {
         currentUser = user;
         const emailEl = document.getElementById('userEmail');
         if (emailEl) emailEl.textContent = '👤 ' + user.email;
-        initNotificationCenter({ audience: 'admin' });
+        initNotificationCenter({
+            audience: 'admin',
+            filterItem: isAdminNotificationVisible
+        });
+        notificationCenterController = window.__notificationCenterController || null;
         startListening();
     } else {
         const native = !!window.Capacitor?.isNativePlatform?.();
@@ -246,12 +251,14 @@ function startListening() {
                     allRequests[key] = next;
                     return;
                 }
-                // ★ Если за одну неделю есть несколько запросов — pending важнее paid,
-                // иначе берём более поздний (чтобы старые pending не терялись за paid).
-                const prevPending = prev.status === 'pending';
-                const nextPending = next.status === 'pending';
-                if (prevPending !== nextPending) {
-                    if (nextPending) allRequests[key] = next;
+                // ★ Если за одну неделю есть несколько запросов:
+                //   1) выплаченный (paid) важнее повторного pending-запроса
+                //      (сотрудник мог снова нажать «Запросить ЗП» уже после выплаты);
+                //   2) иначе берём более поздний.
+                const prevPaid = prev.status === 'paid';
+                const nextPaid = next.status === 'paid';
+                if (prevPaid !== nextPaid) {
+                    if (nextPaid) allRequests[key] = next;
                     return;
                 }
                 const prevTs = String(prev.paidAt || prev.createdAt || '');
@@ -260,6 +267,7 @@ function startListening() {
             }
         });
         window.__allRequests = allRequests;
+        refreshAdminNotifications();
         scheduleRender();
     }, () => showNotification('❌ Ошибка загрузки запросов', true));
 
@@ -2637,6 +2645,84 @@ function showNotification(message, isError = false) {
 }
 
 // ============================================
+// ★ УВЕДОМЛЕНИЯ О ЗАПРОСАХ ЗП
+// Скрываем уведомления о запросах, которые уже выплачены (включая старые
+// уведомления без data — сопоставляем по имени сотрудника и периоду).
+// ============================================
+function normalizeNotificationText(value) {
+    return String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function weekRangeFromKey(weekKey) {
+    try {
+        const dates = getWeekDatesFromWeekKey(weekKey);
+        return `${formatDateShort(dates[0])} – ${formatDateShort(dates[6])}`;
+    } catch {
+        return '';
+    }
+}
+
+function notificationMatchesRequest(notification, request) {
+    if (!notification || !request) return false;
+    const data = notification.data || {};
+    if (data.requestId && String(data.requestId) === String(request.id)) return true;
+    if (data.employeeId && data.weekKey
+        && data.employeeId === request.employeeId && data.weekKey === request.weekKey) return true;
+    if (notification.type !== 'salary_request') return false;
+    const body = normalizeNotificationText(notification.body);
+    const name = normalizeNotificationText(request.employeeName);
+    if (!body || !name) return false;
+    const range = normalizeNotificationText(request.weekRange || weekRangeFromKey(request.weekKey));
+    return body.startsWith(name + ':') && (!range || body.includes('за ' + range));
+}
+
+function isAdminNotificationVisible(notification) {
+    if (!notification || notification.type !== 'salary_request') return true;
+    const data = notification.data || {};
+    if (data.requestId) {
+        const byId = Object.values(allRequests).find(r => String(r.id) === String(data.requestId));
+        if (byId) return byId.status !== 'paid';
+    }
+    if (data.employeeId && data.weekKey) {
+        const byKey = allRequests[data.employeeId + '_' + data.weekKey];
+        if (byKey) return byKey.status !== 'paid';
+    }
+    const matched = Object.values(allRequests).find(r => notificationMatchesRequest(notification, r));
+    if (matched) return matched.status !== 'paid';
+    return true;
+}
+
+function refreshAdminNotifications() {
+    try {
+        notificationCenterController?.refresh?.();
+    } catch (err) {
+        console.warn('refreshAdminNotifications:', err);
+    }
+}
+
+async function markAdminSalaryNotificationsRead(request) {
+    try {
+        const snap = await getDocs(query(
+            collection(db, 'notifications'),
+            where('audience', '==', 'admin')
+        ));
+        const tasks = [];
+        snap.forEach(d => {
+            const notification = { id: d.id, ...d.data() };
+            if (notification.type !== 'salary_request' || notification.read === true) return;
+            if (!notificationMatchesRequest(notification, request)) return;
+            tasks.push(updateDoc(doc(db, 'notifications', d.id), {
+                read: true,
+                readAt: new Date().toISOString()
+            }));
+        });
+        if (tasks.length) await Promise.all(tasks);
+    } catch (err) {
+        console.warn('markAdminSalaryNotificationsRead:', err);
+    }
+}
+
+// ============================================
 // ★ БАННЕР ВСЕХ АКТИВНЫХ ЗАПРОСОВ
 // ============================================
 function renderRequestsBanner() {
@@ -3174,7 +3260,9 @@ function showInlineConfirm(message, { confirmLabel = '✅ Подтвердить
         };
         panel.querySelector('#inlineConfirmOk').addEventListener('click', () => cleanup(true));
         panel.querySelector('#inlineConfirmCancel').addEventListener('click', () => cleanup(false));
-        panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        // ★ Показываем панель подтверждения сразу: в длинной модалке она внизу.
+        modalBox.scrollTop = modalBox.scrollHeight;
+        try { panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch {}
     });
 }
 
@@ -3205,7 +3293,7 @@ function showAppConfirm({ title = 'Подтверждение', message = '', co
     });
 }
 
-window.showRequestDetails = function(requestId) {
+function showRequestDetailsImpl(requestId) {
     const request = Object.values(allRequests).find(r => r.id === requestId);
     if (!request) {
         showNotification('❌ Запрос не найден', true);
@@ -3679,6 +3767,8 @@ window.showRequestDetails = function(requestId) {
                     amount: Math.round(finalPayToConfirm),
                     deductedAdvance: actualDeduct
                 });
+                // ★ Убираем уведомление о запросе ЗП у админа (прочитано/скрыто)
+                markAdminSalaryNotificationsRead(request);
 
                 // Уведомление сотруднику о выплате
                 createNotification({
@@ -3723,6 +3813,7 @@ window.showRequestDetails = function(requestId) {
                 
                 renderSalary();
                 renderRequestsBanner();
+                refreshAdminNotifications();
             } catch (error) {
                 console.error('Ошибка выплаты:', error);
                 showNotification('❌ Ошибка: ' + (error?.message || String(error)), true);
@@ -3805,6 +3896,17 @@ window.showRequestDetails = function(requestId) {
     });
 
     document.getElementById('closeRequestBtn').addEventListener('click', () => modal.classList.remove('active'));
+}
+
+// ★ Обёртка: любая ошибка открытия окна запроса показывается пользователю,
+// а не молча теряется в консоли.
+window.showRequestDetails = function(requestId) {
+    try {
+        showRequestDetailsImpl(requestId);
+    } catch (error) {
+        console.error('Ошибка открытия запроса:', error);
+        showNotification('❌ Ошибка открытия запроса: ' + (error?.message || String(error)), true);
+    }
 };
 
 

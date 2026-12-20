@@ -27,7 +27,7 @@ import {
 import { canReportLayouts, getRoleByKey, isSysadminRole } from './modules/roles.js?v=20261220';
 import { buildPayslipImageData } from './modules/payslip.js?v=20261220';
 import { createNotification } from './modules/notifications.js';
-import { initNotificationCenter } from './modules/notification-center.js';
+import { initNotificationCenter } from './modules/notification-center.js?v=20261220e';
 
 const { db, doc, getDoc, setDoc, collection, query, where, getDocs, addDoc } = window;
 
@@ -1825,19 +1825,42 @@ async function openSalaryModal() {
         return;
     }
 
+    if (currentPaidRequest) {
+        showToast('✅ ЗП за эту неделю уже выплачена');
+        applyPendingRequestState();
+        return;
+    }
+
     try {
-        const q = query(
-            collection(db, 'salaryRequests'),
+        const baseFilters = [
             where('employeeId', '==', EMPLOYEE_ID),
-            where('weekKey', '==', weekKey),
-            where('status', '==', 'pending')
-        );
-        const snap = await getDocs(q);
-        if (!snap.empty) {
+            where('weekKey', '==', weekKey)
+        ];
+        const [pendingSnap, paidSnap] = await Promise.all([
+            getDocs(query(
+                collection(db, 'salaryRequests'),
+                ...baseFilters,
+                where('status', '==', 'pending')
+            )),
+            getDocs(query(
+                collection(db, 'salaryRequests'),
+                ...baseFilters,
+                where('status', '==', 'paid')
+            ))
+        ]);
+        if (!paidSnap.empty) {
+            const paidRequests = [];
+            paidSnap.forEach(d => paidRequests.push({ id: d.id, ...d.data() }));
+            paidRequests.sort((a, b) => String(b.paidAt || '').localeCompare(String(a.paidAt || '')));
+            currentPaidRequest = paidRequests[0] || currentPaidRequest;
+            showToast('✅ ЗП за эту неделю уже выплачена');
+            applyPendingRequestState();
+            return;
+        }
+        if (!pendingSnap.empty) {
             showToast('⏳ ЗП уже запрошена за эту неделю');
-            btn.textContent = '⏳ ЗП запрошена';
-            btn.style.background = 'var(--amber)';
-            btn.disabled = true;
+            pendingRequestForWeek = true;
+            applyPendingRequestState(true);
             return;
         }
     } catch (e) {
@@ -1999,6 +2022,12 @@ async function confirmSalaryRequest() {
     const confirmBtn = document.getElementById('salaryModalConfirm');
     const cancelBtn = document.getElementById('salaryModalCancel');
     if (!_modalData || !confirmBtn) return;
+    if (currentPaidRequest) {
+        closeSalaryModal();
+        showToast('✅ ЗП за эту неделю уже выплачена');
+        applyPendingRequestState();
+        return;
+    }
 
     const {
         weekKey, weekRange, stats, totalAdvances, deductAmount,
@@ -2017,7 +2046,8 @@ async function confirmSalaryRequest() {
 
     try {
         // 1. Сохраняем в Firebase
-        await setDoc(doc(collection(db, 'salaryRequests')), {
+        const requestRef = doc(collection(db, 'salaryRequests'));
+        await setDoc(requestRef, {
             employeeId: EMPLOYEE_ID,
             employeeName: employeeName,
             weekKey: weekKey,
@@ -2051,7 +2081,14 @@ async function confirmSalaryRequest() {
             type: 'salary_request',
             title: 'Запрос зарплаты',
             body: `${employeeName}: ${safeNetPay.toLocaleString('ru-RU')} ₽ за ${weekRange}.`,
-            url: 'admin-dashboard.html'
+            url: 'admin-dashboard.html',
+            data: {
+                employeeId: EMPLOYEE_ID,
+                employeeName,
+                weekKey,
+                weekRange,
+                requestId: requestRef.id
+            }
         });
 
         // 2. ★ ЕДИНСТВЕННЫЙ вызов отправки в Битрикс
@@ -2341,6 +2378,15 @@ async function sendBitrixAdvanceRequestNotification({ employeeName, amount, comm
 function applyPendingRequestState(isPending = pendingRequestForWeek) {
     const btn = document.getElementById('requestSalaryBtn');
     if (!btn) return;
+
+    if (currentPaidRequest) {
+        btn.textContent = '✅ ЗП выплачена';
+        btn.style.background = 'var(--teal)';
+        btn.disabled = true;
+        btn.style.opacity = '0.7';
+        btn.style.cursor = 'not-allowed';
+        return;
+    }
 
     if (isPending) {
         btn.textContent = '⏳ ЗП запрошена';
