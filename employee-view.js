@@ -25,6 +25,7 @@ import {
     RETOUCH_DEFAULT_RATE
 } from './modules/adjustments.js?v=20261220';
 import { canReportLayouts, getRoleByKey, isSysadminRole } from './modules/roles.js?v=20261220';
+import { buildPayslipImageData } from './modules/payslip.js?v=20261220';
 import { createNotification } from './modules/notifications.js';
 import { initNotificationCenter } from './modules/notification-center.js';
 
@@ -2059,7 +2060,16 @@ async function confirmSalaryRequest() {
                 employeeName,
                 finalPay: safeNetPay,
                 weekRange,
-                deductAmount: safeDeductAmount // ★ передаём сумму удержания
+                deductAmount: safeDeductAmount, // ★ передаём сумму удержания
+                weekKey,
+                stats,
+                adjustmentTotals,
+                settings: { ...settings },
+                grossTotal: safeGrossTotal,
+                percentDeduction,
+                dedRatePercent,
+                hasDeduction: hasDed,
+                totalAdvances
             });
         } catch (bitrixError) {
             console.warn('⚠️ Не удалось отправить в Битрикс:', bitrixError);
@@ -2093,7 +2103,92 @@ async function confirmSalaryRequest() {
 // ============================================
 // ★ ОТПРАВКА УВЕДОМЛЕНИЯ В БИТРИКС24
 // ============================================
-async function sendBitrixSalaryRequestNotification({ employeeName, finalPay, weekRange, deductAmount }) {
+async function bitrixRestCall(webhook, method, payload) {
+    const base = String(webhook || '').trim().replace(/\/?$/, '/');
+    const response = await fetch(`${base}${method}.json`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {})
+    });
+    let data = null;
+    try {
+        data = await response.json();
+    } catch (e) {
+        data = null;
+    }
+    if (!response.ok) {
+        const details = data?.error_description || data?.error || '';
+        throw new Error(`HTTP ${response.status}${details ? ': ' + details : ''}`);
+    }
+    if (data?.error) {
+        throw new Error(data.error_description || data.error);
+    }
+    return data?.result ?? data;
+}
+
+/**
+ * Отправляет файл (PNG) в чат Битрикс24 с подписью-сообщением.
+ * 1) im.v2.File.upload — современный способ одним вызовом (scope: im).
+ * 2) Legacy fallback: im.disk.folder.get → disk.folder.uploadFile → im.disk.file.commit.
+ */
+async function sendBitrixFileToChat(webhook, { dialogId, base64, fileName, message }) {
+    try {
+        const result = await bitrixRestCall(webhook, 'im.v2.File.upload', {
+            dialogId,
+            fields: {
+                name: fileName,
+                content: base64,
+                message
+            }
+        });
+        console.log('✅ Ведомость отправлена в Битрикс (im.v2.File.upload)');
+        return { method: 'im.v2.File.upload', result };
+    } catch (v2Error) {
+        console.warn('⚠️ im.v2.File.upload не сработал, пробуем legacy-загрузку:', v2Error?.message || v2Error);
+    }
+
+    try {
+        const folder = await bitrixRestCall(webhook, 'im.disk.folder.get', { DIALOG_ID: dialogId });
+        const folderId = folder?.ID ?? folder?.id;
+        if (!folderId) throw new Error('Не получен ID папки чата');
+
+        const uploaded = await bitrixRestCall(webhook, 'disk.folder.uploadFile', {
+            id: folderId,
+            data: { NAME: fileName },
+            fileContent: [fileName, base64],
+            generateUniqueName: true
+        });
+        const uploadId = uploaded?.ID ?? uploaded?.id ?? uploaded?.FILE_ID;
+        if (!uploadId) throw new Error('Не получен ID загруженного файла');
+
+        const result = await bitrixRestCall(webhook, 'im.disk.file.commit', {
+            DIALOG_ID: dialogId,
+            UPLOAD_ID: [uploadId],
+            MESSAGE: message
+        });
+        console.log('✅ Ведомость отправлена в Битрикс (im.disk.file.commit)');
+        return { method: 'im.disk.file.commit', result };
+    } catch (legacyError) {
+        console.warn('⚠️ Legacy-загрузка файла в Битрикс не сработала:', legacyError?.message || legacyError);
+        throw legacyError;
+    }
+}
+
+async function sendBitrixSalaryRequestNotification({
+    employeeName,
+    finalPay,
+    weekRange,
+    deductAmount,
+    weekKey,
+    stats,
+    adjustmentTotals,
+    settings: requestSettings,
+    grossTotal,
+    percentDeduction,
+    dedRatePercent,
+    hasDeduction,
+    totalAdvances
+}) {
     try {
         const bitrixRef = doc(db, 'settings', 'bitrix24');
         const bitrixSnap = await getDoc(bitrixRef);
@@ -2130,27 +2225,46 @@ async function sendBitrixSalaryRequestNotification({ employeeName, finalPay, wee
             message += `\n💰 Удержано из аванса: ${safeDeduct.toLocaleString()} ₽`;
         }
 
-        const url = webhook + 'im.message.add.json';
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                DIALOG_ID: chatId,
-                MESSAGE: message
-            })
+        // ★ 1. Пробуем отправить картинку «Расчётная ведомость» (PNG) с подписью
+        try {
+            const roleInfo = getRoleByKey(requestSettings?.role);
+            const payslip = buildPayslipImageData({
+                employeeName,
+                weekKey,
+                weekRange,
+                stats,
+                adjustmentTotals,
+                settings: requestSettings || settings,
+                grossTotal,
+                percentDeduction,
+                dedRatePercent,
+                hasDeduction,
+                deductAmount: safeDeduct,
+                totalAdvances,
+                netPay: safePay,
+                roleLabel: roleInfo?.label || '',
+                isLayoutsReporter: canReportLayouts(requestSettings?.role)
+            });
+            console.log(`🧾 Ведомость PNG: ${payslip.width}×${payslip.height}, ~${Math.round(payslip.sizeBytes / 1024)} КБ`);
+
+            await sendBitrixFileToChat(webhook, {
+                dialogId: chatId,
+                base64: payslip.base64,
+                fileName: payslip.fileName,
+                message
+            });
+            return;
+        } catch (imageError) {
+            console.warn('⚠️ Не удалось отправить ведомость картинкой в Битрикс, отправляем текстом:', imageError);
+        }
+
+        // ★ 2. Fallback — обычное текстовое сообщение
+        await bitrixRestCall(webhook, 'im.message.add', {
+            DIALOG_ID: chatId,
+            MESSAGE: message
         });
 
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const result = await response.json();
-
-        if (result.error) {
-            throw new Error(result.error_description || result.error);
-        }
-
-        console.log('✅ Уведомление о ЗП отправлено в Битрикс');
+        console.log('✅ Текстовое уведомление о ЗП отправлено в Битрикс');
     } catch (error) {
         console.error('❌ Ошибка отправки в Битрикс:', error);
         throw error;
