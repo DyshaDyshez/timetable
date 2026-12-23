@@ -38,7 +38,7 @@ import { buildPayslipImageData } from './modules/payslip.js?v=20261220';
 import { createNotification } from './modules/notifications.js';
 import { initNotificationCenter } from './modules/notification-center.js?v=20261220e';
 
-const { db, doc, getDoc, setDoc, collection, query, where, getDocs, addDoc } = window;
+const { db, doc, getDoc, getDocFromServer, setDoc, collection, query, where, getDocs, addDoc } = window;
 
 const urlParams = new URLSearchParams(window.location.search);
 const ADMIN_PREVIEW = urlParams.get('admin') === '1';
@@ -427,6 +427,49 @@ function applySettingsData(data) {
         rowOrder: normalizePayrollRowOrder(data.rowOrder),
         advanceRepay4Weeks: data.advanceRepay4Weeks === true
     };
+}
+
+// ★ Общая настройка: показывать ли в блоке «Как это считается» пункт «Переработка»
+const SHOW_OVERTIME_RULE_KEY = 'employeeViewShowOvertimeRule';
+let showOvertimeRule = false;
+try { showOvertimeRule = localStorage.getItem(SHOW_OVERTIME_RULE_KEY) === 'true'; } catch (e) {}
+
+function applyOvertimeRuleVisibility() {
+    const block = document.getElementById('ruleOvertime');
+    if (block) block.style.display = showOvertimeRule ? '' : 'none';
+    const section = block?.closest('.rules');
+    if (!section) return;
+    // Перенумеровываем видимые пункты по порядку (01, 02, 03...)
+    let index = 1;
+    section.querySelectorAll('.rule').forEach(rule => {
+        if (rule.style.display === 'none') return;
+        const num = rule.querySelector('.num');
+        if (num) num.textContent = String(index).padStart(2, '0');
+        index++;
+    });
+}
+
+async function loadGlobalViewSettings() {
+    try {
+        let snap;
+        try {
+            snap = await getDocFromServer(doc(db, 'settings', 'bitrix24'));
+        } catch (serverError) {
+            snap = await getDoc(doc(db, 'settings', 'bitrix24'));
+        }
+        const mirrorRaw = (() => { try { return localStorage.getItem(SHOW_OVERTIME_RULE_KEY); } catch (e) { return null; } })();
+        let enabled;
+        if (snap.metadata?.fromCache === true && mirrorRaw !== null) {
+            enabled = mirrorRaw === 'true';
+        } else {
+            enabled = snap.exists() && snap.data()?.showOvertimeRule === true;
+            try { localStorage.setItem(SHOW_OVERTIME_RULE_KEY, String(enabled)); } catch (e) {}
+        }
+        showOvertimeRule = enabled;
+    } catch (e) {
+        console.warn('Не удалось загрузить общую настройку employee-view:', e);
+    }
+    applyOvertimeRuleVisibility();
 }
 
 async function loadSettings() {
@@ -1686,7 +1729,8 @@ async function refreshAll({ force = false } = {}) {
             loadEmployeeInfo(),
             loadSettings(),
             loadAttendance(),
-            loadMyAdvances()
+            loadMyAdvances(),
+            loadGlobalViewSettings()
         ]);
         if (employeeOk === false) return; // сессия недействительна — уже перенаправляем на вход
         renderRoleChip();
@@ -1723,6 +1767,7 @@ function setupAutoRefresh() {
 }
 
 function restoreCachedData() {
+    applyOvertimeRuleVisibility();
     if (viewCache.employeeName) {
         employeeName = viewCache.employeeName;
         renderEmployeeBadge();

@@ -1450,7 +1450,7 @@
 </div>
         <section class="rules">
             <h2 class="reveal">Как это <em>считается</em></h2>
-            <p class="rules-sub reveal">Три правила, зашитые в калькулятор. Ставки выше можно поменять — логика сохраняется.</p>
+            <p class="rules-sub reveal">Правила, зашитые в калькулятор. Ставки выше можно поменять — логика сохраняется.</p>
 
             <div class="rule reveal">
                 <span class="num">01</span>
@@ -1468,7 +1468,7 @@
                     <code>6 дней → 5 × 3000 + 1 × 3500 = 18 500 ₽</code>
                 </div>
             </div>
-            <div class="rule reveal">
+            <div class="rule reveal" id="ruleOvertime" style="display:none;">
                 <span class="num">03</span>
                 <div>
                     <h3>Переработка — от часов сверх нормы</h3>
@@ -1671,7 +1671,7 @@
         import { initializeApp } from "./vendor/firebase/firebase-app.js";
         import { 
             initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-            doc, getDoc, setDoc, updateDoc, deleteDoc, 
+            doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, 
             collection, query, where, getDocs, addDoc 
         } from "./vendor/firebase/firebase-firestore.js";
 
@@ -1687,6 +1687,7 @@
         window.db = db;
         window.doc = doc;
         window.getDoc = getDoc;
+        window.getDocFromServer = getDocFromServer;
         window.setDoc = setDoc;
         window.updateDoc = updateDoc;
         window.deleteDoc = deleteDoc;
@@ -1698,7 +1699,7 @@
         
         console.log('✅ Firebase инициализирован');
     </script>
-    <script type="module" src="employee-view.js?v=20261223a"></script>
+    <script type="module" src="employee-view.js?v=20261223b"></script>
     <script type="module" src="mobile-native.js?v=20261223a"></script>
 </body>
 </html>

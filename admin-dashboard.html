@@ -2020,6 +2020,24 @@
             </div>
 
             <div class="settings-card">
+                <div class="settings-card-title">📘 Пункт «Переработка» в employee-view</div>
+                <div class="settings-card-desc">
+                    Показывать сотрудникам в блоке «Как это считается» пункт 03 «Переработка — от часов сверх нормы».
+                    По умолчанию пункт скрыт. Настройка хранится в базе данных и действует во всех браузерах.
+                </div>
+                <div class="settings-toggle-row">
+                    <div class="settings-toggle-text">
+                        <div class="settings-toggle-title">Показывать пункт 03 «Переработка»</div>
+                        <div class="settings-toggle-sub" id="showOvertimeToggleStatus">Загрузка...</div>
+                    </div>
+                    <label class="toggle-switch" title="Показать / скрыть пункт о переработке в employee-view">
+                        <input type="checkbox" id="showOvertimeRule">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="settings-card">
                 <div class="settings-card-title">📤 Отправка отчёта в Битрикс24</div>
                 <div class="settings-card-desc">
                     Редко используемая общая настройка: ручная отправка сводного отчёта по зарплате
@@ -2031,7 +2049,7 @@
             <div class="settings-card">
                 <div class="settings-card-title">🧹 Сброс настроек</div>
                 <div class="settings-card-desc">
-                    Вернуть все настройки (ведомость картинкой, вычет аванса, вид посещаемости)
+                    Вернуть все настройки (ведомость картинкой, пункт «Переработка», вычет аванса, вид посещаемости)
                     к значениям по умолчанию. Изменение сохранится в базе данных и применится во всех браузерах.
                 </div>
                 <button class="settings-reset-btn" id="resetSettingsBtn">Сбросить настройки к значениям по умолчанию</button>
@@ -2088,7 +2106,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin-dashboard.js?v=20261223a"></script>
+    <script type="module" src="admin-dashboard.js?v=20261223b"></script>
     <script type="module" src="mobile-native.js?v=20261223a"></script>
 </body>
 </html>

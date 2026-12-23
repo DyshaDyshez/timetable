@@ -158,6 +158,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 // для мгновенного отображения до ответа сервера / при отсутствии сети.
 const SETTINGS_DOC_PATH = ['settings', 'bitrix24'];
 const PAYSLIP_MIRROR_KEY = 'admin_payslipImageEnabled'; // 'true' | 'false'
+const SHOW_OVERTIME_MIRROR_KEY = 'admin_showOvertimeRule'; // 'true' | 'false'
 const LEGACY_PAYSLIP_CACHE_KEY = 'admin_payslipImageEnabledCache';
 
 let globalSettingsSaving = false; // идёт запись выбора пользователя
@@ -199,13 +200,30 @@ async function saveGlobalSettings(patch, label) {
     }
 }
 
+function renderShowOvertimeToggle(enabled, overrideText) {
+    const checkbox = document.getElementById('showOvertimeRule');
+    const statusEl = document.getElementById('showOvertimeToggleStatus');
+    if (checkbox) checkbox.checked = !!enabled;
+    if (statusEl) {
+        statusEl.className = 'settings-toggle-sub ' + (enabled ? 'on' : 'off');
+        statusEl.textContent = overrideText || (enabled
+            ? 'Включено — пункт 03 «Переработка» показывается в employee-view'
+            : 'Выключено — пункт 03 «Переработка» скрыт в employee-view');
+    }
+}
+
 function applyGlobalSettings(data) {
     // 1) Ведомость картинкой
     const payslipEnabled = data.payslipImageEnabled !== false; // по умолчанию включено
     renderPayslipToggle(payslipEnabled);
     writeMirror(PAYSLIP_MIRROR_KEY, payslipEnabled);
 
-    // 2) Вычет аванса
+    // 2) Показывать пункт 03 «Переработка» в employee-view (по умолчанию скрыт)
+    const showOvertime = data.showOvertimeRule === true;
+    renderShowOvertimeToggle(showOvertime);
+    writeMirror(SHOW_OVERTIME_MIRROR_KEY, showOvertime);
+
+    // 3) Вычет аванса
     if (typeof data.adminUseAdvanceInCalc === 'boolean') {
         const nextAdvance = data.adminUseAdvanceInCalc;
         const changed = useAdvanceInAdminCalc !== nextAdvance;
@@ -215,7 +233,7 @@ function applyGlobalSettings(data) {
     }
     renderAdvanceToggle();
 
-    // 3) Вид посещаемости по умолчанию
+    // 4) Вид посещаемости по умолчанию
     if (data.attendanceViewMode === 'employee' || data.attendanceViewMode === 'day') {
         const nextMode = data.attendanceViewMode;
         const changed = attViewMode !== nextMode;
@@ -246,6 +264,16 @@ async function loadGlobalBitrixSettings() {
             statusEl.className = 'settings-toggle-sub';
             statusEl.textContent = 'Загрузка...';
         }
+    }
+    const mirrorOvertime = readBoolMirror(SHOW_OVERTIME_MIRROR_KEY);
+    if (mirrorOvertime !== null) {
+        renderShowOvertimeToggle(mirrorOvertime);
+        const cbOt = document.getElementById('showOvertimeRule');
+        if (cbOt) cbOt.disabled = false;
+    } else {
+        renderShowOvertimeToggle(false, 'Загрузка...');
+        const cbOt = document.getElementById('showOvertimeRule');
+        if (cbOt) cbOt.disabled = true;
     }
     renderAdvanceToggle();
     renderAttendanceViewControl();
@@ -278,6 +306,8 @@ async function loadGlobalBitrixSettings() {
 
         applyGlobalSettings(data);
         if (checkbox) checkbox.disabled = false;
+        const cbOt = document.getElementById('showOvertimeRule');
+        if (cbOt) cbOt.disabled = false;
     } catch (error) {
         if (seq !== globalSettingsLoadSeq || globalSettingsSaving) return;
         console.error('Ошибка загрузки глобальных настроек:', error);
@@ -289,6 +319,11 @@ async function loadGlobalBitrixSettings() {
             checkbox.disabled = false;
             statusEl.className = 'settings-toggle-sub off';
             statusEl.textContent = 'Не удалось загрузить настройку из БД';
+        }
+        if (mirrorOvertime === null) {
+            renderShowOvertimeToggle(false, 'Не удалось загрузить настройку из БД — пункт скрыт');
+            const cbOt = document.getElementById('showOvertimeRule');
+            if (cbOt) cbOt.disabled = false;
         }
     }
 }
@@ -368,6 +403,29 @@ document.getElementById('adminAdvanceEnabled')?.addEventListener('change', async
     }
 });
 
+document.getElementById('showOvertimeRule')?.addEventListener('change', async (e) => {
+    const cb = e.target;
+    const checked = cb.checked;
+    globalSettingsLoadSeq++;
+    cb.disabled = true;
+    writeMirror(SHOW_OVERTIME_MIRROR_KEY, checked);
+    renderShowOvertimeToggle(checked, 'Сохранение в БД...');
+    try {
+        const ok = await saveGlobalSettings({ showOvertimeRule: checked }, 'пункт «Переработка»');
+        if (ok) {
+            renderShowOvertimeToggle(checked);
+            showNotification(checked
+                ? '✅ Пункт 03 «Переработка» включён в employee-view'
+                : '✅ Пункт 03 «Переработка» скрыт в employee-view');
+        } else {
+            renderShowOvertimeToggle(checked, (checked ? 'Включено' : 'Выключено')
+                + ' — не удалось сохранить в БД, попробуйте ещё раз');
+        }
+    } finally {
+        cb.disabled = false;
+    }
+});
+
 function renderAttendanceViewControl() {
     const sel = document.getElementById('attendanceViewSelect');
     if (sel) sel.value = attViewMode === 'employee' ? 'employee' : 'day';
@@ -397,15 +455,18 @@ document.getElementById('resetSettingsBtn')?.addEventListener('click', async () 
             payslipImageEnabled: true,
             payslipImageEnabledUpdatedAt: new Date().toISOString(),
             adminUseAdvanceInAdminCalc: true,
-            attendanceViewMode: 'day'
+            attendanceViewMode: 'day',
+            showOvertimeRule: false
         }, 'сброс настроек');
         if (!ok) return;
         useAdvanceInAdminCalc = true;
         attViewMode = 'day';
         writeMirror(PAYSLIP_MIRROR_KEY, true);
+        writeMirror(SHOW_OVERTIME_MIRROR_KEY, false);
         writeMirror('admin_useAdvanceInAdminCalc', true);
         writeMirror('att_view_mode', 'day');
         renderPayslipToggle(true);
+        renderShowOvertimeToggle(false);
         renderAdvanceToggle();
         renderAttendanceViewControl();
         scheduleRender();
@@ -417,6 +478,7 @@ document.getElementById('resetSettingsBtn')?.addEventListener('click', async () 
 });
 
 function initSettingsTab() {
+    renderShowOvertimeToggle(readBoolMirror(SHOW_OVERTIME_MIRROR_KEY) === true);
     renderAdvanceToggle();
     renderAttendanceViewControl();
     loadGlobalBitrixSettings();
