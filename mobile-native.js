@@ -102,6 +102,43 @@ if (isNative) {
     setTimeout(() => { try { plugins.SplashScreen?.hide?.(); } catch {} }, 400);
 
     // Кнопка «Назад» Android
+    const closeTopOpenOverlay = () => {
+        const picker = document.querySelector('.day-picker');
+        if (picker) { picker.remove(); return true; }
+
+        const isVisible = (el) => {
+            if (!el) return false;
+            const style = window.getComputedStyle(el);
+            return style.display !== 'none' && style.visibility !== 'hidden';
+        };
+        const overlays = Array.from(document.querySelectorAll(
+            '.nc-overlay.open, .modal-overlay.active, .modal.active, .schedule-modal.active, .salary-modal-overlay.active, .salary-modal.active'
+        )).filter(isVisible);
+        if (!overlays.length) return false;
+
+        const top = overlays[overlays.length - 1];
+        const closeSelectors = [
+            '#inlineConfirmCancel', '#appConfirmCancel',
+            '#modalCancelBtn', '#closeRequestBtn', '#closeAdvBtn', '#editDayCancelBtn',
+            '#salaryModalCancel', '#advanceModalCancel', '#scheduleClose',
+            '.nc-close', '.modal-close', '.schedule-close', '[data-close]', '.close', '.salary-modal-btn.cancel'
+        ];
+        for (const sel of closeSelectors) {
+            const btn = top.querySelector(sel);
+            if (btn && isVisible(btn)) { btn.click(); return true; }
+        }
+        // Кнопка может быть скрыта (например, внутри in-page подтверждения) —
+        // всё равно используем её обработчик, чтобы корректно закрыть модалку.
+        for (const sel of ['#modalCancelBtn', '#closeRequestBtn', '#editDayCancelBtn']) {
+            const btn = top.querySelector(sel);
+            if (btn) { btn.click(); return true; }
+        }
+        top.classList.remove('active', 'open', 'closing');
+        if (top.id === 'editDayModal') top.style.display = 'none';
+        return true;
+    };
+    window.__mobileCloseOverlay = closeTopOpenOverlay;
+
     try {
         plugins.App?.addListener?.('backButton', ({ canGoBack }) => {
             const qs = location.search || '';
@@ -114,13 +151,7 @@ if (isNative) {
             if (typeof window.__mobileBack === 'function' && window.__mobileBack()) return;
 
             // Закрываем открытые модалки/шторки, не уходя со страницы
-            const picker = document.querySelector('.day-picker');
-            if (picker) { picker.remove(); return; }
-            const modal = document.querySelector('.modal-overlay.active, .modal.active, .schedule-modal.active, .salary-modal.active, .salary-modal-overlay.active, .nc-overlay.open');
-            if (modal) {
-                const close = modal.querySelector('.modal-close, .schedule-close, [data-close], .close, .nc-close, .salary-modal-btn.cancel');
-                if (close) { close.click(); return; }
-            }
+            if (closeTopOpenOverlay()) return;
 
             // С главных страниц после входа «Назад» закрывает приложение,
             // а не возвращает на экран входа админ/сотрудник.

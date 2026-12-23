@@ -17,8 +17,21 @@ export const RETOUCH_DEFAULT_RATE = 100;
 export const SYSADMIN_BONUS_KEY = 'sysadmin_revenue';
 export const SYSADMIN_BONUS_DEFAULT_LABEL = '% от выручки';
 
+// ★ Надбавка «6% САМОЗАНЯТОСТЬ» — хранится обычной строкой в bonuses,
+// но в расчёте выделяется в отдельную перемещаемую строку.
+export const SELF_EMPLOYMENT_LABEL = '6% САМОЗАНЯТОСТЬ';
+export const SELF_EMPLOYMENT_RATE = 0.06;
+
 export function isSysadminBonusLine(line) {
     return line?.key === SYSADMIN_BONUS_KEY;
+}
+
+export function normalizeBonusLabel(label) {
+    return String(label || '').replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+export function isSelfEmploymentBonus(line) {
+    return normalizeBonusLabel(line?.label) === SELF_EMPLOYMENT_LABEL;
 }
 
 export const DEDUCTION_TEMPLATES = [
@@ -86,11 +99,18 @@ export function getAdjustmentTotals(data = {}) {
     const retouchAmount = adjustments.retouch.enabled
         ? adjustments.retouch.rate * adjustments.retouch.count
         : 0;
+    const selfEmploymentAmount = adjustments.bonuses
+        .filter(isSelfEmploymentBonus)
+        .reduce((sum, line) => sum + line.amount, 0);
+    // Надбавки без «6% САМОЗАНЯТОСТЬ» (она теперь отдельная строка расчёта)
+    const regularBonusesTotal = Math.max(0, bonusesTotal - selfEmploymentAmount);
     const additionsTotal = bonusesTotal + retouchAmount;
 
     return {
         ...adjustments,
         bonusesTotal,
+        regularBonusesTotal,
+        selfEmploymentAmount,
         deductionsTotal,
         retouchAmount,
         additionsTotal,

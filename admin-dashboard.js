@@ -28,7 +28,7 @@ import { calculateWeekPay } from './modules/calculator.js';
 import { calculateDayHoursFromLogs } from './modules/attendance.js';
 
 import { initAudit, logAction } from './modules/audit.js';
-import { DEDUCTION_EMPLOYEES, DEDUCTION_RATE, getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261219';
+import { DEDUCTION_EMPLOYEES, DEDUCTION_RATE, getDeductionRate, getDeductionBase } from './modules/deductions.js?v=20261223';
 import {
     getAdjustmentTotals,
     normalizeAdjustments,
@@ -37,9 +37,30 @@ import {
     isSysadminBonusLine,
     SYSADMIN_BONUS_KEY,
     SYSADMIN_BONUS_DEFAULT_LABEL,
-    RETOUCH_DEFAULT_RATE
-} from './modules/adjustments.js?v=20261220';
-import { EMPLOYEE_ROLES, canReportLayouts, isSysadminRole } from './modules/roles.js?v=20261220';
+    RETOUCH_DEFAULT_RATE,
+    SELF_EMPLOYMENT_RATE,
+    SELF_EMPLOYMENT_LABEL,
+    isSelfEmploymentBonus,
+    normalizeBonusLabel
+} from './modules/adjustments.js?v=20261223';
+import {
+    calculateOrderedPayroll,
+    normalizePayrollRowOrder,
+    DEFAULT_PAYROLL_ROW_ORDER,
+    PAYROLL_ROW_KEYS,
+    PAYROLL_ROW_LABELS
+} from './modules/payroll.js?v=20261223';
+import {
+    ADVANCE_REPAY_WEEKS,
+    getAdvanceRemaining,
+    getAdvanceWeeksPaid,
+    getAdvanceInstallment,
+    getAdvanceScheduledDue,
+    getScheduledAdvanceDeduction,
+    getAdvanceScheduleInfo,
+    buildAdvanceRepayment
+} from './modules/advances.js?v=20261223';
+import { EMPLOYEE_ROLES, canReportLayouts, isSysadminRole } from './modules/roles.js?v=20261223';
 import { createNotification } from './modules/notifications.js';
 import { initNotificationCenter } from './modules/notification-center.js?v=20261220e';
 
@@ -588,7 +609,9 @@ function getEmployeeSettings(employeeId) {
             deductRate: s.deductRate !== undefined && s.deductRate !== null && s.deductRate !== ''
                 ? Number(s.deductRate)
                 : defaultDeductRate,
-            deductionDisabled: s.deductionDisabled === true
+            deductionDisabled: s.deductionDisabled === true,
+            rowOrder: normalizePayrollRowOrder(s.rowOrder),
+            advanceRepay4Weeks: s.advanceRepay4Weeks === true
         };
     }
     return { 
@@ -598,7 +621,9 @@ function getEmployeeSettings(employeeId) {
         sundayBonusAmount: 1000,
         role: '',
         deductRate: defaultDeductRate,
-        deductionDisabled: false
+        deductionDisabled: false,
+        rowOrder: normalizePayrollRowOrder([]),
+        advanceRepay4Weeks: false
     };
 }
 
@@ -608,67 +633,120 @@ function getWeekAdjustments(employeeId, weekKey) {
 }
 
 /**
- * Единый расчёт для дашборда:
- * оклад + надбавки/премии + ретушь − процент вычета − ручные вычеты − аванс.
+ * Единый расчёт для дашборда по перемещаемым строкам.
+ * Поддерживает переопределение процента/порядка строк/суммы аванса из модалки.
  */
-function calculatePayroll({ employeeId, settings, stats, weekKey, activeAdvance = 0, useAdvance = true }) {
+function calculatePayroll({
+    employeeId,
+    settings,
+    stats,
+    weekKey,
+    activeAdvance = 0,
+    useAdvance = true,
+    advanceDeduction = null,
+    percentRatePercent = null,
+    percentEnabled = null,
+    rowOrder = null
+}) {
     const adjustments = getAdjustmentTotals(getWeekAdjustments(employeeId, weekKey));
-    const grossTotal = Number(stats?.total || 0) + adjustments.additionsTotal;
-    const dedRate = getDeductionRate(employeeId, settings);
-    const hasDed = dedRate > 0;
-    // ★ Ретушь (макеты) и надбавки администратора не облагаются вычетом — исключаем их из базы.
-    const deductionBase = getDeductionBase(grossTotal, adjustments.retouchAmount, adjustments.bonusesTotal);
-    const percentDeduction = hasDed ? deductionBase * dedRate : 0;
-    const afterPercent = grossTotal - percentDeduction;
-    const netBeforeAdvance = Math.max(0, afterPercent - adjustments.deductionsTotal);
-    const netValue = Math.max(0, netBeforeAdvance - (useAdvance ? (Number(activeAdvance) || 0) : 0));
+    const hasCustomPercent = percentRatePercent !== null && percentRatePercent !== undefined;
+    const percentOn = percentEnabled !== null && percentEnabled !== undefined
+        ? percentEnabled === true
+        : settings?.deductionDisabled !== true;
+    const rateDecimal = percentOn
+        ? (hasCustomPercent
+            ? Math.min(Math.max(Number(percentRatePercent) || 0, 0), 100) / 100
+            : getDeductionRate(employeeId, settings))
+        : 0;
+
+    let advDeduction = 0;
+    if (useAdvance) {
+        if (advanceDeduction !== null && advanceDeduction !== undefined) {
+            advDeduction = Math.max(0, Number(advanceDeduction) || 0);
+        } else if (settings?.advanceRepay4Weeks) {
+            advDeduction = getScheduledAdvanceDeduction(allAdvances[employeeId]?.list || []).totalDue;
+        } else {
+            advDeduction = Number(activeAdvance) || 0;
+        }
+    }
+    advDeduction = Math.min(advDeduction, Number(activeAdvance) || 0 || advDeduction);
+
+    const baseInput = {
+        baseAmount: Number(stats?.total) || 0,
+        bonusesAmount: (Number(adjustments.regularBonusesTotal) || 0) + (Number(adjustments.retouchAmount) || 0),
+        deductionsTotal: adjustments.deductionsTotal,
+        selfEmploymentAmount: adjustments.selfEmploymentAmount,
+        percentRate: rateDecimal,
+        rowOrder: rowOrder || settings?.rowOrder
+    };
+
+    const ordered = calculateOrderedPayroll({ ...baseInput, advanceDeduction: advDeduction });
+    const beforeAdvance = calculateOrderedPayroll({ ...baseInput, advanceDeduction: 0 });
 
     return {
+        ...ordered,
         adjustments,
-        grossTotal,
-        dedRate,
-        dedRatePercent: Math.round(dedRate * 10000) / 100,
-        hasDed,
-        percentDeduction,
-        afterPercent,
-        netBeforeAdvance,
-        netValue
+        dedRate: rateDecimal,
+        dedRatePercent: ordered.percentRatePercent,
+        hasDed: rateDecimal > 0,
+        netBeforeAdvance: beforeAdvance.netValue
     };
 }
 
-/** Строки расшифровки надбавок/вычетов для модалок админа */
+/** Строки расшифровки расчёта в порядке, заданном для сотрудника */
 function payrollBreakdownHtml(payroll, employeeRole = '') {
     if (!payroll) return '';
-    const adj = payroll.adjustments;
+    const adj = payroll.adjustments || {};
+    const order = normalizePayrollRowOrder(payroll.rowOrder);
     const isPrinter = canReportLayouts(employeeRole);
     const lines = [];
 
-    adj.bonuses.filter(line => line.amount > 0).forEach(line => {
-        lines.push(`<div style="display:flex; justify-content:space-between; gap:10px; color:var(--amber2); font-size:.8rem; padding:3px 0;">
-            <span>🌟 ${escapeHtml(line.label || 'Надбавка')}</span>
-            <b style="white-space:nowrap;">+${Math.round(line.amount).toLocaleString()} ₽</b>
+    const addLine = (label, value, color) => {
+        lines.push(`<div style="display:flex; justify-content:space-between; gap:10px; color:${color}; font-size:.8rem; padding:3px 0;">
+            <span>${label}</span>
+            <b style="white-space:nowrap;">${value}</b>
         </div>`);
-    });
+    };
 
-    if (adj.retouchAmount > 0) {
-        lines.push(`<div style="display:flex; justify-content:space-between; gap:10px; color:var(--amber2); font-size:.8rem; padding:3px 0;">
-            <span>${isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь'} (${adj.retouch.count} × ${adj.retouch.rate.toLocaleString()} ₽)</span>
-            <b style="white-space:nowrap;">+${Math.round(adj.retouchAmount).toLocaleString()} ₽</b>
-        </div>`);
-    }
+    const bonuses = Array.isArray(adj.bonuses) ? adj.bonuses : [];
+    const deductions = Array.isArray(adj.deductions) ? adj.deductions : [];
+    const retouchAmount = Number(adj.retouchAmount) || 0;
+    const retouch = adj.retouch || { count: 0, rate: 0 };
 
-    adj.deductions.filter(line => line.amount > 0).forEach(line => {
-        lines.push(`<div style="display:flex; justify-content:space-between; gap:10px; color:var(--red); font-size:.8rem; padding:3px 0;">
-            <span>➖ ${escapeHtml(line.label || 'Вычет')}</span>
-            <b style="white-space:nowrap;">−${Math.round(line.amount).toLocaleString()} ₽</b>
-        </div>`);
-    });
-
-    if (payroll.percentDeduction > 0) {
-        lines.push(`<div style="display:flex; justify-content:space-between; gap:10px; color:var(--teal); font-size:.8rem; padding:3px 0;">
-            <span>💰 Вычет ${payroll.dedRatePercent}%</span>
-            <b style="white-space:nowrap;">−${Math.round(payroll.percentDeduction).toLocaleString()} ₽</b>
-        </div>`);
+    for (const key of order) {
+        if (key === 'base') {
+            addLine('💵 Основная ЗП', `+${Math.round(Number(payroll.baseAmount) || 0).toLocaleString()} ₽`, 'var(--amber2)');
+        } else if (key === 'percent') {
+            if (payroll.percentDeduction > 0) {
+                addLine(`💰 Вычет ${payroll.percentRatePercent ?? payroll.dedRatePercent ?? 0}%`,
+                    `−${Math.round(payroll.percentDeduction).toLocaleString()} ₽`, 'var(--red)');
+            }
+        } else if (key === 'deductions') {
+            deductions.filter(line => line.amount > 0).forEach(line => {
+                addLine(`➖ ${escapeHtml(line.label || 'Вычет')}`,
+                    `−${Math.round(line.amount).toLocaleString()} ₽`, 'var(--red)');
+            });
+        } else if (key === 'bonuses') {
+            bonuses
+                .filter(line => line.amount > 0 && !isSelfEmploymentBonus(line))
+                .forEach(line => {
+                    addLine(`🌟 ${escapeHtml(line.label || 'Надбавка')}`,
+                        `+${Math.round(line.amount).toLocaleString()} ₽`, 'var(--amber2)');
+                });
+            if (retouchAmount > 0) {
+                addLine(`${isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь'} (${retouch.count} × ${Number(retouch.rate || 0).toLocaleString()} ₽)`,
+                    `+${Math.round(retouchAmount).toLocaleString()} ₽`, 'var(--amber2)');
+            }
+        } else if (key === 'advance') {
+            if ((Number(payroll.advanceDeduction) || 0) > 0) {
+                addLine('💳 Возврат аванса', `−${Math.round(payroll.advanceDeduction).toLocaleString()} ₽`, 'var(--red)');
+            }
+        } else if (key === 'selfEmployment') {
+            const selfAmount = Number(payroll.selfEmploymentAmount ?? adj.selfEmploymentAmount) || 0;
+            if (selfAmount > 0) {
+                addLine(`➕ ${SELF_EMPLOYMENT_LABEL}`, `+${Math.round(selfAmount).toLocaleString()} ₽`, 'var(--teal)');
+            }
+        }
     }
 
     return lines.length
@@ -861,18 +939,29 @@ function renderSalary() {
         if (!weekData.anyData && hasRequest) {
             const settings0 = getEmployeeSettings(emp.id);
             const baseStored = Number(requestData.baseTotal ?? requestData.total) || 0;
-            const gross0 = baseStored + weekAdjustments.additionsTotal;
-            const dedRate0 = getDeductionRate(emp.id, settings0);
-            const percentDed0 = dedRate0 > 0
-                ? getDeductionBase(gross0, weekAdjustments.retouchAmount, weekAdjustments.bonusesTotal) * dedRate0
-                : 0;
-            const net0 = Math.max(0, gross0 - percentDed0 - weekAdjustments.deductionsTotal - (useAdvanceInAdminCalc ? activeAdv : 0));
+            const requestedDeduct0Raw = requestData.deductAmount !== undefined && requestData.deductAmount !== null
+                ? Number(requestData.deductAmount)
+                : activeAdv;
+            const requestedDeduct0 = Math.min(Math.max(Number.isFinite(requestedDeduct0Raw) ? requestedDeduct0Raw : 0, 0), activeAdv);
+            const payroll0 = calculatePayroll({
+                employeeId: emp.id,
+                settings: settings0,
+                stats: { days: requestData.days || 0, totalHours: requestData.totalHours || 0, ot: 0, total: baseStored },
+                weekKey,
+                activeAdvance: activeAdv,
+                useAdvance: useAdvanceInAdminCalc,
+                advanceDeduction: settings0.advanceRepay4Weeks ? null : requestedDeduct0
+            });
+            const gross0 = payroll0.grossTotal;
+            const dedRate0 = payroll0.dedRate;
+            const percentDed0 = payroll0.percentDeduction;
+            const net0 = payroll0.netValue;
 
             rows.push({
                 emp, weekData, hasRequest: true, requestData, noData: false,
                 stats: { days: requestData.days || 0, totalHours: requestData.totalHours || 0, ot: 0, total: baseStored },
                 hasDed: dedRate0 > 0, netValue: net0, grossTotal: gross0,
-                adjustments: weekAdjustments, activeAdv, advReq, sourceLabel: ''
+                adjustments: payroll0.adjustments, activeAdv, advReq, sourceLabel: ''
             });
             totalCount++; totalPay += gross0; totalNet += net0;
             if (dedRate0 > 0) totalDeduction += percentDed0;
@@ -881,13 +970,18 @@ function renderSalary() {
 
         const settings = getEmployeeSettings(emp.id);
         const stats = calculateWeekPay(weekData, settings);
+        const requestedDeductRaw = requestData && requestData.deductAmount !== undefined && requestData.deductAmount !== null
+            ? Number(requestData.deductAmount)
+            : activeAdv;
+        const requestedDeduct = Math.min(Math.max(Number.isFinite(requestedDeductRaw) ? requestedDeductRaw : 0, 0), activeAdv);
         const payroll = calculatePayroll({
             employeeId: emp.id,
             settings,
             stats,
             weekKey,
             activeAdvance: activeAdv,
-            useAdvance: useAdvanceInAdminCalc
+            useAdvance: useAdvanceInAdminCalc,
+            advanceDeduction: settings.advanceRepay4Weeks ? null : requestedDeduct
         });
 
         totalPay += payroll.grossTotal;
@@ -920,12 +1014,9 @@ function renderSalary() {
             <th style="text-align:center;">Часов</th>
             <th style="text-align:center;">Перераб.</th>
             <th style="text-align:right;">Начислено</th>
-            <th style="text-align:center;">
+            <th style="text-align:center;" title="${useAdvanceInAdminCalc ? 'Аванс вычитается (настраивается во вкладке Настройки)' : 'Аванс не вычитается (настраивается во вкладке Настройки)'}">
                 Аванс<br>
-                <label style="font-size:0.65rem; font-weight:normal; cursor:pointer; display:inline-flex; align-items:center; gap:4px; margin-top:4px; color:var(--txt); opacity:0.9;" title="Учитывать аванс при расчете К выплате">
-                    <input type="checkbox" ${useAdvanceInAdminCalc ? 'checked' : ''} onchange="window.toggleAdminAdvance(this.checked)" style="cursor:pointer; transform:scale(1.2);">
-                    вычитать
-                </label>
+                <span style="font-size:0.65rem; font-weight:normal; color:var(--mut);">${useAdvanceInAdminCalc ? 'вычитается' : 'не вычитается'}</span>
             </th>
             <th style="text-align:right;">К выплате</th>
             <th style="text-align:center;">Статус</th>
@@ -1604,17 +1695,7 @@ function escapeHtml(value) {
         .replace(/'/g, '&#039;');
 }
 
-// ★ Надбавка «6% САМОЗАНЯТОСТЬ» (кнопка в модалке оплаты ЗП)
-const SELF_EMPLOYMENT_RATE = 0.06;
-const SELF_EMPLOYMENT_LABEL = '6% САМОЗАНЯТОСТЬ';
-
-function normalizeBonusLabel(label) {
-    return String(label || '').replace(/\s+/g, ' ').trim().toUpperCase();
-}
-
-function isSelfEmploymentBonus(line) {
-    return normalizeBonusLabel(line?.label) === SELF_EMPLOYMENT_LABEL;
-}
+// ★ Надбавка «6% САМОЗАНЯТОСТЬ» (константы и проверка импортированы из adjustments.js)
 
 function adjustmentLineHtml(kind, line, options = {}) {
     const selfEmployment = options.selfEmployment === true;
@@ -1770,73 +1851,207 @@ function updateRetouchTotal() {
 }
 window.updateRetouchTotal = updateRetouchTotal;
 
-/** Редактор надбавок/вычетов/ретуши прямо в модалке выплаты */
-function payoutAdjustmentEditorHtml(adjustments, employeeRole = '') {
+function payrollRowShellHtml({ key, title, subtitle = '', body = '', amount = '', locked = false, attrs = '' }) {
+    return `<div class="payroll-row" data-row-key="${key}"${locked ? ' data-locked="1"' : ''}${attrs}>
+        <div class="payroll-row-head">
+            <div class="payroll-row-move">
+                <button type="button" class="payroll-move-btn" onclick="window.movePayrollRow(this, -1)" title="Переместить выше" aria-label="Переместить выше" ${locked ? 'disabled' : ''}>↑</button>
+                <button type="button" class="payroll-move-btn" onclick="window.movePayrollRow(this, 1)" title="Переместить ниже" aria-label="Переместить ниже" ${locked ? 'disabled' : ''}>↓</button>
+            </div>
+            <div class="payroll-row-title">
+                ${title}
+                ${subtitle ? `<div class="payroll-row-sub">${subtitle}</div>` : ''}
+            </div>
+            <div class="payroll-row-amount" data-row-amount>${amount}</div>
+        </div>
+        ${body ? `<div class="payroll-row-body">${body}</div>` : ''}
+    </div>`;
+}
+
+/** Редактор расчётных строк прямо в модалке выплаты */
+function payoutAdjustmentEditorHtml({
+    adjustments,
+    settings = {},
+    stats = {},
+    employeeRole = '',
+    activeAdv = 0,
+    requestedDeduct = 0,
+    systemEnabled = false,
+    advanceList = []
+}) {
     const adj = normalizeAdjustments(adjustments);
     const isPrinter = canReportLayouts(employeeRole);
-    const regularBonuses = adj.bonuses.filter(line => !isSysadminBonusLine(line));
+    const regularBonuses = adj.bonuses.filter(line => !isSysadminBonusLine(line) && !isSelfEmploymentBonus(line));
+    const selfEmploymentLine = adj.bonuses.find(isSelfEmploymentBonus) || null;
+    const selfEmploymentActive = !!selfEmploymentLine;
     const retouchTitle = isPrinter ? '🖨 Макеты (печать)' : '🖌 Ретушь';
     const retouchHint = isPrinter
         ? 'Ставка за макет × количество макетов, которое указал сотрудник.'
         : 'Ставка за макет × количество обработанных макетов.';
-    const selfEmploymentActive = adj.bonuses.some(isSelfEmploymentBonus);
+    const percentRate = Number(settings.deductRate) || 0;
+    const percentEnabled = settings.deductionDisabled !== true;
     const selfEmploymentBtnHtml = `
         <button type="button" id="selfEmploymentBtn" class="self-employment-btn${selfEmploymentActive ? ' active' : ''}" aria-pressed="${selfEmploymentActive ? 'true' : 'false'}" title="Надбавка 6% для самозанятых">
             <span class="se-icon" aria-hidden="true">${selfEmploymentActive ? '✓' : '＋'}</span>
             <span class="se-label">${SELF_EMPLOYMENT_LABEL}</span>
         </button>
     `;
-    return `
-        <div id="payoutAdjustmentEditor" style="background:rgba(255,255,255,.025); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:16px;">
-            <div style="font-size:.9rem; font-weight:700; color:var(--amber); margin-bottom:4px;">🧾 Надбавки, вычеты и ${isPrinter ? 'макеты' : 'ретушь'}</div>
-            <div style="font-size:.68rem; color:var(--mut); margin-bottom:4px;">
-                Сохраняются только за эту неделю. Процент вычета берётся из настроек сотрудника.
-            </div>
 
-            ${adjustmentSectionHtml({
-                kind: 'bonus',
-                title: '🌟 Надбавки и премии',
-                hint: 'Дополнительные начисления с расшифровкой.',
-                lines: regularBonuses,
-                markSelfEmployment: true,
-                extraHtml: selfEmploymentBtnHtml
-            })}
+    const baseSubtitle = settings.payType === 'hourly'
+        ? `Почасовая · ${Number(stats.billedHours ?? stats.totalHours ?? 0).toFixed(1)} ч × ${(Number(settings.hourlyRate) || 0).toLocaleString()} ₽`
+        : `Ставка день/часы · ${stats.days || 0} дн · ${Number(stats.totalHours || 0).toFixed(1)} ч`;
 
-            ${adjustmentSectionHtml({
-                kind: 'deduction',
+    const order = normalizePayrollRowOrder(settings.rowOrder);
+    const rowsHtml = order.map(key => {
+        if (key === 'base') {
+            return payrollRowShellHtml({
+                key: 'base',
+                title: '💵 Основная ЗП',
+                subtitle: baseSubtitle,
+                amount: `+${Math.round(Number(stats.total) || 0).toLocaleString()} ₽`,
+                locked: true
+            });
+        }
+        if (key === 'percent') {
+            return payrollRowShellHtml({
+                key: 'percent',
+                title: '💰 Вычет %',
+                subtitle: 'Процентный вычет',
+                body: `
+                    <label class="payroll-check">
+                        <input type="checkbox" id="payrollPercentEnabled" ${percentEnabled ? 'checked' : ''}>
+                        <span id="payrollPercentCheckLabel">Вычитать ${percentRate}% ?</span>
+                    </label>
+                    <div class="payroll-inline-field">
+                        <span>Процент вычета:</span>
+                        <input type="number" id="adj_deductRate" class="payroll-rate-input" value="${percentRate}" min="0" max="100" step="1" inputmode="decimal">
+                        <span>%</span>
+                    </div>
+                    <div class="payroll-row-hint">Процент берётся от суммы, накопленной к этой строке. Надбавки/вычеты, расположенные выше, влияют на базу; расположенные ниже — нет.</div>
+                `
+            });
+        }
+        if (key === 'deductions') {
+            return payrollRowShellHtml({
+                key: 'deductions',
                 title: '💸 Вычеты',
-                hint: 'Суммы, которые нужно удержать именно за эту неделю.',
-                lines: adj.deductions
-            })}
+                subtitle: 'Ручные удержания за неделю',
+                body: `
+                    <div class="payroll-row-hint">Суммы, которые нужно удержать именно за эту неделю.</div>
+                    <div id="adjDeductionsList">${adjustmentListHtml('deduction', adj.deductions)}</div>
+                `
+            });
+        }
+        if (key === 'bonuses') {
+            return payrollRowShellHtml({
+                key: 'bonuses',
+                title: '🌟 Надбавки и премии',
+                subtitle: `Надбавки, ${isPrinter ? 'макеты' : 'ретушь'} и надбавка сис-админа`,
+                body: `
+                    <div class="payroll-row-hint">Дополнительные начисления с расшифровкой.</div>
+                    <div id="adjBonusesList">${adjustmentListHtml('bonus', regularBonuses)}</div>
+                    <div class="payroll-subblock">
+                        <div class="payroll-subtitle">${retouchTitle}</div>
+                        <div class="payroll-row-hint">${retouchHint}</div>
+                        <div class="payroll-two-col">
+                            <div class="field">
+                                <label>Ставка за макет, ₽</label>
+                                <input type="number" id="adj_retouchRate" value="${adj.retouch.rate || RETOUCH_DEFAULT_RATE}" min="0" step="10">
+                            </div>
+                            <div class="field">
+                                <label>Кол-во макетов</label>
+                                <input type="number" id="adj_retouchCount" value="${adj.retouch.count || 0}" min="0" step="1">
+                            </div>
+                        </div>
+                        ${sysadminBonusEditorHtml(adj, employeeRole)}
+                        <div class="payroll-total-line">
+                            <span>Итого за ${isPrinter ? 'макеты' : 'ретушь'}:</span>
+                            <b id="adj_retouchTotal">${Math.round((adj.retouch.rate || RETOUCH_DEFAULT_RATE) * (adj.retouch.count || 0)).toLocaleString()} ₽</b>
+                        </div>
+                    </div>
+                `
+            });
+        }
+        if (key === 'advance') {
+            const list = Array.isArray(advanceList) ? advanceList : [];
+            const hint = activeAdv > 0
+                ? (systemEnabled
+                    ? `Система возврата за ${ADVANCE_REPAY_WEEKS} недели: удерживается 25% суммы аванса (${Math.round(getScheduledAdvanceDeduction(list).totalDue).toLocaleString()} ₽ за эту неделю).`
+                    : `Сотрудник указал к удержанию ${Math.round(requestedDeduct).toLocaleString()} ₽. Остаток аванса: ${Math.round(activeAdv).toLocaleString()} ₽.`)
+                : 'Активного аванса нет.';
+            return payrollRowShellHtml({
+                key: 'advance',
+                title: '💳 Возврат аванса',
+                subtitle: 'Сумму задаёт сотрудник или система 4 недель',
+                body: `
+                    <label class="payroll-check">
+                        <input type="checkbox" id="payrollAdvanceRepay4" ${systemEnabled ? 'checked' : ''}>
+                        <span>Возврат аванса за 4 недели (по 25% в неделю)</span>
+                    </label>
+                    <div id="payrollAdvanceHint" class="payroll-row-hint">${hint}</div>
+                `
+            });
+        }
+        if (key === 'selfEmployment') {
+            return payrollRowShellHtml({
+                key: 'selfEmployment',
+                title: `➕ ${SELF_EMPLOYMENT_LABEL}`,
+                subtitle: 'Автоматическая надбавка 6%',
+                body: `
+                    ${selfEmploymentBtnHtml}
+                    <div class="payroll-row-hint">Сумма считается автоматически: 6% от основной ЗП, надбавок и ретуши. Порядок строки влияет на расчёт.</div>
+                `,
+                attrs: ` data-active="${selfEmploymentActive ? '1' : '0'}" data-line-id="${escapeHtml(selfEmploymentLine?.id || '')}"`
+            });
+        }
+        return '';
+    }).join('');
 
-            <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
-                <div style="font-size:.78rem; color:var(--mut); font-weight:700; margin-bottom:4px; text-transform:uppercase; letter-spacing:.05em;">
-                    ${retouchTitle}
-                </div>
-                <div style="font-size:.7rem; color:var(--mut); margin-bottom:8px;">
-                    ${retouchHint}
-                </div>
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                    <div class="field">
-                        <label>Ставка за макет, ₽</label>
-                        <input type="number" id="adj_retouchRate" value="${adj.retouch.rate || RETOUCH_DEFAULT_RATE}" min="0" step="10">
-                    </div>
-                    <div class="field">
-                        <label>Кол-во макетов</label>
-                        <input type="number" id="adj_retouchCount" value="${adj.retouch.count || 0}" min="0" step="1">
+    return `
+        <div id="payoutAdjustmentEditor" class="payroll-editor">
+            <div class="payroll-editor-head">
+                <div>
+                    <div style="font-size:.92rem; font-weight:700; color:var(--amber);">🧾 Расчётные строки</div>
+                    <div style="font-size:.68rem; color:var(--mut); margin-top:3px;">
+                        Надбавки и вычеты сохраняются за эту неделю. Процент, порядок строк и система аванса сохраняются для сотрудника.
                     </div>
                 </div>
-                ${sysadminBonusEditorHtml(adj, employeeRole)}
-                <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(62,207,168,.08); border:1px dashed var(--teal); border-radius:8px; padding:10px 12px; margin-top:4px;">
-                    <span style="font-size:.78rem; color:var(--mut);">Итого за ${isPrinter ? 'макеты' : 'ретушь'}:</span>
-                    <b id="adj_retouchTotal" style="color:var(--teal); font-family:var(--mono); font-size:1rem;">
-                        ${Math.round((adj.retouch.rate || RETOUCH_DEFAULT_RATE) * (adj.retouch.count || 0)).toLocaleString()} ₽
-                    </b>
-                </div>
+                <div class="payroll-editor-hint">Меняйте строки местами кнопками ↑ ↓ — порядок влияет на итог</div>
             </div>
+            <div id="payrollRows">${rowsHtml}</div>
         </div>
     `;
 }
+
+function syncPayrollMoveButtons(editor = document.getElementById('payoutAdjustmentEditor')) {
+    if (!editor) return;
+    const rows = Array.from(editor.querySelectorAll('#payrollRows > .payroll-row'));
+    rows.forEach((row, index) => {
+        const locked = row.dataset.locked === '1';
+        const btns = row.querySelectorAll('.payroll-move-btn');
+        const up = btns[0];
+        const down = btns[1];
+        if (up) up.disabled = locked || index <= 1;
+        if (down) down.disabled = locked || index >= rows.length - 1;
+    });
+}
+
+window.movePayrollRow = function(btn, direction) {
+    const row = btn?.closest('.payroll-row');
+    const container = row?.parentElement;
+    if (!row || !container || row.dataset.locked === '1') return;
+    const rows = Array.from(container.children).filter(el => el.classList.contains('payroll-row'));
+    const index = rows.indexOf(row);
+    const targetIndex = index + Number(direction);
+    if (index < 1 || targetIndex < 1 || targetIndex >= rows.length) return;
+    const target = rows[targetIndex];
+    if (!target || target.dataset.locked === '1') return;
+    if (direction < 0) container.insertBefore(row, target);
+    else container.insertBefore(target, row);
+    syncPayrollMoveButtons(container.closest('#payoutAdjustmentEditor'));
+    const editor = container.closest('#payoutAdjustmentEditor');
+    if (editor) editor.dispatchEvent(new Event('input', { bubbles: true }));
+};
 
 // ============================================
 // НАСТРОЙКИ СОТРУДНИКА (модалка)
@@ -1884,6 +2099,22 @@ window.showEmployeeSettings = function(employeeId) {
             </label>
             <div style="font-size:.65rem; color:var(--mut); margin-top:6px;">
                 Процент применяется к окладу/часам. Надбавки администратора и ${isPrinter ? 'макеты' : 'ретушь'} не облагаются.
+            </div>
+        </div>
+    `;
+
+    const advanceSettingsBlock = `
+        <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
+            <div style="font-size:.78rem; color:var(--mut); font-weight:700; margin-bottom:8px; text-transform:uppercase; letter-spacing:.05em;">
+                🏦 Возврат аванса
+            </div>
+            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:.85rem;">
+                <input type="checkbox" id="set_advanceRepay4Weeks" ${settings.advanceRepay4Weeks ? 'checked' : ''}
+                       style="width:auto; cursor:pointer; transform:scale(1.3);">
+                <span>Возврат аванса за 4 недели (по 25% в неделю)</span>
+            </label>
+            <div style="font-size:.65rem; color:var(--mut); margin-top:6px;">
+                Если включено, при каждой выплате ЗП автоматически удерживается 25% от суммы аванса — за 4 зарплаты аванс гасится полностью.
             </div>
         </div>
     `;
@@ -1950,6 +2181,7 @@ window.showEmployeeSettings = function(employeeId) {
         </div>
         
         ${deductionBlock}
+        ${advanceSettingsBlock}
 
         ${adjustmentSectionHtml({
             kind: 'deduction',
@@ -2067,7 +2299,9 @@ window.showEmployeeSettings = function(employeeId) {
                 pin: document.getElementById('set_pin')?.value.trim() || '',
                 deductRate: Number.isFinite(deductRateValue) ? Math.min(Math.max(deductRateValue, 0), 100) : 0,
                 deductionDisabled: document.getElementById('set_deductionDisabled')?.checked || false,
-                role: document.getElementById('set_role')?.value || ''
+                role: document.getElementById('set_role')?.value || '',
+                advanceRepay4Weeks: document.getElementById('set_advanceRepay4Weeks')?.checked === true,
+                rowOrder: normalizePayrollRowOrder(settings.rowOrder)
             };
 
             const bonusLines = readAdjustmentLines('bonus');
@@ -2090,6 +2324,8 @@ window.showEmployeeSettings = function(employeeId) {
                 deductRate: data.deductRate,
                 deductionDisabled: data.deductionDisabled,
                 role: data.role,
+                advanceRepay4Weeks: data.advanceRepay4Weeks,
+                rowOrder: data.rowOrder,
                 updatedAt: new Date().toISOString()
             };
             
@@ -2245,9 +2481,13 @@ window.viewWeekDetails = function(employeeId, weekKey) {
 
         ${(hasDed || activeAdv > 0) ? `
             <div style="background:rgba(62,207,168,.12); padding:12px 14px; border-radius:8px; margin-bottom:12px; border:1px dashed var(--teal);">
-                ${activeAdv > 0 ? `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; color:var(--red); font-size:.8rem;">
-                    <span>💳 Аванс (активный)</span>
-                    <span style="font-weight:bold;">−${activeAdv.toLocaleString()} ₽</span>
+                ${(Number(payroll.advanceDeduction) || 0) > 0 ? `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; color:var(--red); font-size:.8rem;">
+                    <span>💳 Возврат аванса${settings.advanceRepay4Weeks ? ' (25% в неделю)' : ''}</span>
+                    <span style="font-weight:bold;">−${Math.round(payroll.advanceDeduction).toLocaleString()} ₽</span>
+                </div>` : ''}
+                ${activeAdv > 0 ? `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; color:var(--mut); font-size:.75rem;">
+                    <span>Остаток аванса сотрудника</span>
+                    <span>${Math.round(activeAdv).toLocaleString()} ₽</span>
                 </div>` : ''}
                 <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px dashed var(--line); padding-top:6px; margin-top:6px;">
                     <span style="color:var(--teal); font-size:.85rem; font-weight:600;">К выплате на руки</span>
@@ -3412,6 +3652,8 @@ window.showAdvanceDetails = function(requestId) {
                 employeeName: request.employeeName,
                 amount: request.amount,             // Изначальная сумма
                 remainingAmount: request.amount,    // ★ Остаток долга
+                repaymentWeeksPaid: 0,              // ★ Для системы возврата за 4 недели
+                repaymentWeeksTotal: ADVANCE_REPAY_WEEKS,
                 type: 'advance',
                 status: 'active',
                 createdAt: new Date().toISOString(),
@@ -3535,27 +3777,31 @@ function showRequestDetailsImpl(requestId) {
     title.textContent = `💰 Запрос на ЗП`;
     sub.textContent = `${request.employeeName} · ${request.weekRange}`;
     
-    // ★ РАСЧЁТ: оклад + надбавки/ретушь − процент − ручные вычеты − аванс.
-    // Аванс к удержанию берём из запроса сотрудника (request.deductAmount), а не весь остаток:
-    // сотрудник мог выбрать 0 или только часть суммы.
+    const advanceList = allAdvances[request.employeeId]?.list || [];
     const activeAdv = Number(allAdvances[request.employeeId]?.total) || 0;
     const hasRequestedDeduct = request.deductAmount !== undefined && request.deductAmount !== null;
     const requestedDeductRaw = hasRequestedDeduct ? Number(request.deductAmount) : activeAdv;
-    const requestedDeduct = Number.isFinite(requestedDeductRaw) ? Math.max(0, requestedDeductRaw) : 0;
-    const initialDeduct = Math.min(requestedDeduct, activeAdv);
+    const requestedDeduct = Math.min(
+        Math.max(Number.isFinite(requestedDeductRaw) ? requestedDeductRaw : 0, 0),
+        activeAdv
+    );
+    const scheduledAdvance = getScheduledAdvanceDeduction(advanceList).totalDue;
+    const systemEnabledInitial = settings.advanceRepay4Weeks === true;
+    const initialDeduct = activeAdv <= 0
+        ? 0
+        : Math.min(systemEnabledInitial ? scheduledAdvance : requestedDeduct, activeAdv);
     const payroll = calculatePayroll({
         employeeId: request.employeeId,
         settings,
         stats,
         weekKey: request.weekKey,
         activeAdvance: initialDeduct,
-        useAdvance: true
+        useAdvance: true,
+        advanceDeduction: initialDeduct,
+        rowOrder: settings.rowOrder
     });
-    const { hasDed, netValue: netPay } = payroll;
-    const manualDeductions = payroll.adjustments.deductionsTotal;
-    // Сумма, которую запросил сотрудник (для подсказки в поле «Финальная»)
     const requestedAmountRaw = Number(request.netPay ?? request.finalPay);
-    const requestedAmount = Number.isFinite(requestedAmountRaw) ? Math.round(requestedAmountRaw) : Math.round(netPay);
+    const requestedAmount = Number.isFinite(requestedAmountRaw) ? Math.round(requestedAmountRaw) : Math.round(payroll.netValue);
     
     body.innerHTML = `
         <div style="background:rgba(62,207,168,.1); padding:14px; border-radius:10px; margin-bottom:16px; border:1px solid var(--teal);">
@@ -3586,7 +3832,16 @@ function showRequestDetailsImpl(requestId) {
             </div>
         </div>
 
-        ${payoutAdjustmentEditorHtml(payroll.adjustments, settings.role)}
+        ${payoutAdjustmentEditorHtml({
+            adjustments: payroll.adjustments,
+            settings,
+            stats,
+            employeeRole: settings.role,
+            activeAdv,
+            requestedDeduct,
+            systemEnabled: systemEnabledInitial,
+            advanceList
+        })}
 
         <!-- ★ Ручная корректировка: только финальная сумма (на руки) -->
         <div style="background:rgba(255,181,46,.08); padding:12px 14px; border-radius:10px; margin-bottom:16px; border:1px dashed var(--amber);">
@@ -3595,7 +3850,7 @@ function showRequestDetailsImpl(requestId) {
                 <div style="display:flex; align-items:center; gap:6px;">
                     <input type="number" id="adminFinalPayInput" 
                            value="" 
-                           placeholder="${Math.round(netPay)}"
+                           placeholder="${Math.round(payroll.netValue)}"
                            min="0" step="100" inputmode="numeric"
                            style="width:140px; padding:8px 10px; border-radius:6px; border:1px solid var(--teal); background:rgba(62,207,168,.08); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold; font-size:1rem;">
                     <span style="font-size:.85rem; color:var(--mut);">₽</span>
@@ -3606,37 +3861,17 @@ function showRequestDetailsImpl(requestId) {
                 <b id="adminGrossInfo" style="color:var(--amber2); font-family:var(--mono); white-space:nowrap;">${Math.round(payroll.grossTotal).toLocaleString()} ₽</b>
             </div>
             <div style="font-size:.65rem; color:var(--mut); margin-top:8px;">
-                💡 По умолчанию (если поле оставить пустым) — ${Math.round(netPay).toLocaleString()} ₽${requestedAmount !== Math.round(netPay) ? `, сотрудник запросил ${requestedAmount.toLocaleString()} ₽` : ''}. Можно ввести сумму «на руки» вручную — начисление и расшифровка пересчитаются.
+                💡 По умолчанию (если поле оставить пустым) — ${Math.round(payroll.netValue).toLocaleString()} ₽${requestedAmount !== Math.round(payroll.netValue) ? `, сотрудник запросил ${requestedAmount.toLocaleString()} ₽` : ''}. Можно ввести сумму «на руки» вручную.
             </div>
         </div>
 
         <div id="adminPayrollBreakdown">${payrollBreakdownHtml(payroll, settings.role)}</div>
 
-        ${activeAdv > 0 ? `
-            <div style="background:rgba(229,72,77,.1); padding:14px; border-radius:10px; border:1px dashed var(--red); margin-bottom:16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                    <span style="color:var(--txt); font-size:.85rem; font-weight:600;">Сумма аванса к удержанию:</span>
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <input type="number" id="adminDeductInput" value="${initialDeduct}" min="0" max="${activeAdv}" step="100" style="width:100px; padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg2); color:var(--txt); text-align:right; font-family:var(--mono); font-weight:bold;">
-                        <span style="font-size:.85rem; color:var(--mut);">₽</span>
-                    </div>
-                </div>
-                <div style="font-size:.7rem; color:var(--mut); text-align:right; margin-bottom:6px;">
-                    (Сотрудник запросил: ${requestedDeduct.toLocaleString()} ₽)
-                </div>
-                <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid rgba(229,72,77,.3); padding-top:8px;">
-                    <span style="color:var(--teal); font-size:.85rem; font-weight:600;">К выплате на руки:</span>
-                    <span id="adminFinalPay" style="color:var(--teal); font-weight:bold; font-size:1.4rem; font-family:var(--mono);">
-                        ${Math.round(netPay).toLocaleString()} ₽
-                    </span>
-                </div>
-            </div>
-        ` : `
-            <div style="background:rgba(62,207,168,.15); padding:14px; border-radius:10px; border:2px solid var(--teal); text-align:center; margin-bottom:16px;">
-                <div style="color:var(--mut); font-size:.75rem; margin-bottom:4px;">К ВЫПЛАТЕ</div>
-                <div id="adminFinalPayBig" style="font-size:2rem; font-weight:bold; color:var(--teal);">${Math.round(netPay).toLocaleString()} ₽</div>
-            </div>
-        `}
+        <div style="background:rgba(62,207,168,.15); padding:14px; border-radius:10px; border:2px solid var(--teal); text-align:center; margin-bottom:16px;">
+            <div style="color:var(--mut); font-size:.75rem; margin-bottom:4px;">К ВЫПЛАТЕ НА РУКИ</div>
+            <div id="adminFinalPay" style="font-size:2rem; font-weight:bold; color:var(--teal); font-family:var(--mono);">${Math.round(payroll.netValue).toLocaleString()} ₽</div>
+            ${activeAdv > 0 ? `<div style="font-size:.7rem; color:var(--mut); margin-top:6px;">Аванс к удержанию: <b style="color:var(--red);">${Math.round(payroll.advanceDeduction).toLocaleString()} ₽</b> · останется: <b>${Math.round(Math.max(0, activeAdv - payroll.advanceDeduction)).toLocaleString()} ₽</b></div>` : ''}
+        </div>
         
         ${stats.sundayBonus > 0 ? `
             <div style="background:rgba(255,181,46,.15); padding:10px; border-radius:8px; margin-bottom:12px; border:1px dashed var(--amber); text-align:center;">
@@ -3674,11 +3909,32 @@ function showRequestDetailsImpl(requestId) {
         <button class="btn btn-ghost" id="closeRequestBtn">Закрыть</button>
     `;
     
-    // ★ Черновик надбавок/вычетов/ретуши из редактора модалки
+    // ★ Черновик надбавок/вычетов/ретуши/самозанятости из редактора модалки
+    function calcSelfEmploymentAmount() {
+        const retouch = readRetouchDraft();
+        const retouchAmount = retouch.enabled ? (Number(retouch.rate) || 0) * (Number(retouch.count) || 0) : 0;
+        let otherBonuses = 0;
+        document.querySelectorAll('#adjBonusesList .adj-line').forEach(row => {
+            otherBonuses += parseFloat(row.querySelector('.adj-amount')?.value) || 0;
+        });
+        const sysadminLine = readSysadminBonusLineFromEditor();
+        if (sysadminLine) otherBonuses += Number(sysadminLine.amount) || 0;
+        const base = Math.max(0, (Number(stats.total) || 0) + otherBonuses + retouchAmount);
+        return Math.round(base * SELF_EMPLOYMENT_RATE);
+    }
+
     function readDraftAdjustments() {
         const bonusLines = readAdjustmentLines('bonus');
         const sysadminLine = readSysadminBonusLineFromEditor();
         if (sysadminLine) bonusLines.push(sysadminLine);
+        const selfRow = document.querySelector('#payrollRows [data-row-key="selfEmployment"]');
+        if (selfRow && selfRow.dataset.active === '1') {
+            bonusLines.push({
+                id: selfRow.dataset.lineId || createAdjustmentLine().id,
+                label: SELF_EMPLOYMENT_LABEL,
+                amount: calcSelfEmploymentAmount()
+            });
+        }
         return {
             deductions: readAdjustmentLines('deduction'),
             bonuses: bonusLines,
@@ -3690,156 +3946,196 @@ function showRequestDetailsImpl(requestId) {
         return getAdjustmentTotals(readDraftAdjustments());
     }
 
-    function renderAdminBreakdown(draftTotals, gross) {
-        const bd = document.getElementById('adminPayrollBreakdown');
-        if (!bd) return;
-        const percentDeduction = payroll.dedRate > 0
-            ? getDeductionBase(gross, draftTotals.retouchAmount, draftTotals.bonusesTotal) * payroll.dedRate
-            : 0;
-        bd.innerHTML = payrollBreakdownHtml({
-            adjustments: draftTotals,
-            percentDeduction,
-            dedRatePercent: payroll.dedRatePercent
-        }, settings.role);
+    function readPayrollSettingsDraft() {
+        const editor = document.getElementById('payoutAdjustmentEditor');
+        const rows = editor ? Array.from(editor.querySelectorAll('#payrollRows > .payroll-row')) : [];
+        const rowOrder = normalizePayrollRowOrder(rows.map(r => r.dataset.rowKey));
+        const percentEnabled = document.getElementById('payrollPercentEnabled')?.checked === true;
+        const rawRate = parseFloat(document.getElementById('adj_deductRate')?.value);
+        const deductRate = Number.isFinite(rawRate) ? Math.min(Math.max(rawRate, 0), 100) : 0;
+        const advanceRepay4Weeks = document.getElementById('payrollAdvanceRepay4')?.checked === true;
+        return { rowOrder, percentEnabled, deductRate, advanceRepay4Weeks };
     }
 
-    // ★ Надбавка «6% САМОЗАНЯТОСТЬ»: строка-надбавка, сумма которой считается автоматически
-    function getSelfEmploymentRow() {
-        return document.querySelector('#adjBonusesList .adj-line[data-self-employment="1"]');
+    function computeDraft() {
+        const draftAdjustments = readDraftAdjustments();
+        const totals = getAdjustmentTotals(draftAdjustments);
+        const settingsDraft = readPayrollSettingsDraft();
+        let advDeduct = 0;
+        if (activeAdv > 0) {
+            advDeduct = settingsDraft.advanceRepay4Weeks
+                ? getScheduledAdvanceDeduction(advanceList).totalDue
+                : requestedDeduct;
+            advDeduct = Math.min(Math.max(0, advDeduct), activeAdv);
+        }
+        const baseInput = {
+            baseAmount: Number(stats.total) || 0,
+            bonusesAmount: (Number(totals.regularBonusesTotal) || 0) + (Number(totals.retouchAmount) || 0),
+            deductionsTotal: Number(totals.deductionsTotal) || 0,
+            selfEmploymentAmount: Number(totals.selfEmploymentAmount) || 0,
+            percentRate: settingsDraft.percentEnabled ? settingsDraft.deductRate / 100 : 0,
+            rowOrder: settingsDraft.rowOrder
+        };
+        const ordered = calculateOrderedPayroll({ ...baseInput, advanceDeduction: advDeduct });
+        const beforeAdvance = calculateOrderedPayroll({ ...baseInput, advanceDeduction: 0 });
+        return { draftAdjustments, totals, settingsDraft, ordered, beforeAdvance, requestedAdvance: advDeduct };
+    }
+
+    function updateRowAmount(key, text, color) {
+        const row = document.querySelector(`#payrollRows [data-row-key="${key}"]`);
+        const el = row?.querySelector('[data-row-amount]');
+        if (!el) return;
+        el.textContent = text;
+        el.style.color = color || 'var(--txt)';
+    }
+
+    function updateAdvanceHint(draft) {
+        const hintEl = document.getElementById('payrollAdvanceHint');
+        if (!hintEl) return;
+        if (activeAdv <= 0) {
+            hintEl.textContent = 'Активного аванса нет.';
+            return;
+        }
+        const settingsDraft = draft.settingsDraft;
+        if (settingsDraft.advanceRepay4Weeks) {
+            const infos = advanceList.map(getAdvanceScheduleInfo).filter(i => i.remaining > 0);
+            const lines = infos.map(i =>
+                `аванс ${Math.round(i.amount).toLocaleString()} ₽: ${Math.round(i.nextDue).toLocaleString()} ₽ сейчас (по 25% = ${Math.round(i.installment).toLocaleString()} ₽/нед, осталось недель: ${i.weeksLeft})`
+            );
+            hintEl.innerHTML = `Система возврата за ${ADVANCE_REPAY_WEEKS} недели: удерживается 25% суммы аванса в неделю.` +
+                (lines.length ? `<br>${lines.map(escapeHtml).join('<br>')}` : '') +
+                `<br>К удержанию сейчас: <b style="color:var(--red);">${Math.round(draft.ordered.advanceDeduction).toLocaleString()} ₽</b> · останется: <b>${Math.round(Math.max(0, activeAdv - draft.ordered.advanceDeduction)).toLocaleString()} ₽</b>`;
+        } else {
+            hintEl.innerHTML = `Система 4 недель выключена. Удерживается сумма, которую указал сотрудник: <b style="color:var(--red);">${Math.round(draft.ordered.advanceDeduction).toLocaleString()} ₽</b> из ${Math.round(activeAdv).toLocaleString()} ₽.`;
+        }
     }
 
     function syncSelfEmploymentUI() {
         const btn = document.getElementById('selfEmploymentBtn');
-        if (!btn) return;
-        const active = !!getSelfEmploymentRow();
+        const row = document.querySelector('#payrollRows [data-row-key="selfEmployment"]');
+        if (!btn || !row) return;
+        const active = row.dataset.active === '1';
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         const icon = btn.querySelector('.se-icon');
         if (icon) icon.textContent = active ? '✓' : '＋';
     }
 
-    function calcSelfEmploymentBase() {
-        const retouch = readRetouchDraft();
-        const retouchAmount = retouch.enabled ? (Number(retouch.rate) || 0) * (Number(retouch.count) || 0) : 0;
-        const selfRow = getSelfEmploymentRow();
-        let otherBonuses = 0;
-        document.querySelectorAll('#adjBonusesList .adj-line').forEach(row => {
-            if (row === selfRow) return;
-            otherBonuses += parseFloat(row.querySelector('.adj-amount')?.value) || 0;
-        });
-        const sysadminLine = readSysadminBonusLineFromEditor();
-        if (sysadminLine) otherBonuses += Number(sysadminLine.amount) || 0;
-        return Math.max(0, (Number(stats.total) || 0) + otherBonuses + retouchAmount);
+    function syncAdvanceCheckboxState() {
+        const cb = document.getElementById('payrollAdvanceRepay4');
+        if (cb) cb.disabled = activeAdv <= 0;
     }
 
-    function applySelfEmploymentAmount() {
-        const row = getSelfEmploymentRow();
-        if (!row) return;
-        const amount = Math.round(calcSelfEmploymentBase() * SELF_EMPLOYMENT_RATE);
-        const amountInput = row.querySelector('.adj-amount');
-        if (amountInput) amountInput.value = amount;
+    let lastSettingsDraftKey = null;
+    let persistSettingsTimer = null;
+    let pendingSettingsDraft = null;
+    function persistEmployeePayrollSettings() {
+        const current = readPayrollSettingsDraft();
+        const key = JSON.stringify(current);
+        if (key === lastSettingsDraftKey) return;
+        // Снимок настроек на момент изменения: даже если модалка закроется
+        // или откроется другой сотрудник, сохраним именно эти значения.
+        pendingSettingsDraft = current;
+        clearTimeout(persistSettingsTimer);
+        persistSettingsTimer = setTimeout(async () => {
+            const latest = pendingSettingsDraft || current;
+            const latestKey = JSON.stringify(latest);
+            if (latestKey === lastSettingsDraftKey) return;
+            lastSettingsDraftKey = latestKey;
+            try {
+                await setDoc(doc(db, 'salarySettings', request.employeeId), {
+                    deductRate: latest.deductRate,
+                    deductionDisabled: !latest.percentEnabled,
+                    rowOrder: latest.rowOrder,
+                    advanceRepay4Weeks: latest.advanceRepay4Weeks,
+                    updatedAt: new Date().toISOString()
+                }, { merge: true });
+                showNotification('✅ Порядок строк, % и настройки аванса сохранены для сотрудника');
+            } catch (error) {
+                console.warn('Не удалось автосохранить настройки расчёта сотрудника:', error);
+                lastSettingsDraftKey = null;
+            }
+        }, 500);
     }
 
     function recalcAdminTotals(source) {
-        // source = 'gross' (изменились надбавки/вычеты/ретушь/аванс) | 'final' (админ ввёл сумму на руки)
+        // source = 'gross' (изменились строки/процент/аванс/самозанятость) | 'final' (админ ввёл сумму на руки)
         const finalInputEl = document.getElementById('adminFinalPayInput');
         const afterTaxEl = document.getElementById('adminAfterTaxDisplay');
         const finalPayEl = document.getElementById('adminFinalPay');
         const finalPayBigEl = document.getElementById('adminFinalPayBig');
         const grossInfoEl = document.getElementById('adminGrossInfo');
-        const deductEl = document.getElementById('adminDeductInput');
 
-        const taxRate = payroll.dedRate;
-        const draftTotals = getDraftTotals();
-        const manualDeduction = draftTotals.deductionsTotal;
-        // ★ Ретушь и надбавки администратора не облагаются вычетом — учитываем их отдельно.
-        const retouchAmount = Number(draftTotals.retouchAmount) || 0;
-        const bonusesAmount = Number(draftTotals.bonusesTotal) || 0;
-        const nonDeductibleAmount = retouchAmount + bonusesAmount;
-        const afterTaxFor = (grossValue) => grossValue - getDeductionBase(grossValue, retouchAmount, bonusesAmount) * taxRate;
+        const draft = computeDraft();
+        const { ordered, totals, settingsDraft } = draft;
+        const autoFinalPay = Math.round(ordered.netValue);
 
-        const autoGross = (Number(stats.total) || 0) + draftTotals.additionsTotal;
-        let gross = autoGross;
-        let deduct = parseFloat(deductEl?.value) || 0;
-        deduct = Math.min(Math.max(deduct, 0), activeAdv);
-        const autoFinalPay = Math.max(0, afterTaxFor(autoGross) - manualDeduction - deduct);
-
-        // ★ Пустое поле = выплатить автоматически рассчитанную сумму (без ручного переопределения).
-        // Значение в поле — только явный ручной ввод администратора.
         const finalRaw = finalInputEl ? String(finalInputEl.value ?? '').trim() : '';
         const manualFinalVal = finalRaw === '' ? NaN : Number(finalRaw);
         const hasManualFinal = finalRaw !== '' && Number.isFinite(manualFinalVal) && manualFinalVal >= 0;
-        let finalPay;
+        let finalPay = autoFinalPay;
 
         if (source === 'final' && hasManualFinal) {
-            // Админ ввёл финальную сумму → считаем gross обратным ходом (для расшифровки)
-            // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
             finalPay = Math.max(0, manualFinalVal);
-            const afterTax = finalPay + deduct + manualDeduction;
-            const rateLeft = 1 - taxRate;
-            gross = rateLeft > 0
-                ? (afterTax - nonDeductibleAmount * taxRate) / rateLeft
-                : afterTax;
-            gross = Math.max(0, gross);
         } else if (hasManualFinal) {
-            // Изменились надбавки/вычеты/ретушь/аванс → пересчитываем сумму,
-            // сохраняя ручной ввод только если он был задан явно
-            gross = autoGross;
+            // Изменились строки расчёта → возвращаем автоматическую сумму
             finalPay = autoFinalPay;
             if (finalInputEl) finalInputEl.value = Math.round(finalPay);
-        } else {
-            // Поле пустое — финальная сумма рассчитывается автоматически
-            gross = autoGross;
-            finalPay = autoFinalPay;
         }
 
-        // Обновляем отображение
-        if (finalInputEl) finalInputEl.placeholder = String(Math.round(autoFinalPay));
-        const newAfterTax = Math.max(0, afterTaxFor(gross) - manualDeduction);
-        if (afterTaxEl) afterTaxEl.textContent = Math.round(newAfterTax).toLocaleString() + ' ₽';
+        if (finalInputEl) finalInputEl.placeholder = String(autoFinalPay);
+        if (afterTaxEl) afterTaxEl.textContent = Math.round(draft.beforeAdvance.netValue).toLocaleString() + ' ₽';
         if (finalPayEl) finalPayEl.textContent = Math.round(finalPay).toLocaleString() + ' ₽';
         if (finalPayBigEl) finalPayBigEl.textContent = Math.round(finalPay).toLocaleString() + ' ₽';
-        if (grossInfoEl) grossInfoEl.textContent = Math.round(gross).toLocaleString() + ' ₽';
+        if (grossInfoEl) grossInfoEl.textContent = Math.round(ordered.grossTotal).toLocaleString() + ' ₽';
 
-        renderAdminBreakdown(draftTotals, gross);
+        // Суммы в шапке каждой строки — сразу видно, как порядок влияет на расчёт
+        updateRowAmount('base', `+${Math.round(Number(stats.total) || 0).toLocaleString()} ₽`, 'var(--amber2)');
+        updateRowAmount('percent', `−${Math.round(ordered.percentDeduction).toLocaleString()} ₽`, ordered.percentDeduction > 0 ? 'var(--red)' : 'var(--mut)');
+        updateRowAmount('deductions', `−${Math.round(totals.deductionsTotal).toLocaleString()} ₽`, totals.deductionsTotal > 0 ? 'var(--red)' : 'var(--mut)');
+        updateRowAmount('bonuses', `+${Math.round((Number(totals.regularBonusesTotal) || 0) + (Number(totals.retouchAmount) || 0)).toLocaleString()} ₽`, 'var(--amber2)');
+        updateRowAmount('advance', `−${Math.round(ordered.advanceDeduction).toLocaleString()} ₽`, ordered.advanceDeduction > 0 ? 'var(--red)' : 'var(--mut)');
+        updateRowAmount('selfEmployment', `+${Math.round(totals.selfEmploymentAmount).toLocaleString()} ₽`, totals.selfEmploymentAmount > 0 ? 'var(--teal)' : 'var(--mut)');
+
+        const pctLabel = document.getElementById('payrollPercentCheckLabel');
+        if (pctLabel) pctLabel.textContent = `Вычитать ${settingsDraft.deductRate}% ?`;
+
+        updateRetouchTotal();
+        updateAdvanceHint(draft);
+        syncSelfEmploymentUI();
+        syncAdvanceCheckboxState();
+        syncPayrollMoveButtons();
+
+        const bd = document.getElementById('adminPayrollBreakdown');
+        if (bd) bd.innerHTML = payrollBreakdownHtml({ ...ordered, adjustments: totals }, settings.role);
+        return draft;
     }
 
-    // ★ Изменение надбавок/вычетов/ретуши → пересчёт начисления и финальной суммы
     function onAdjustmentsChanged() {
-        applySelfEmploymentAmount();
-        syncSelfEmploymentUI();
-        const draftTotals = getDraftTotals();
-        updateRetouchTotal();
         recalcAdminTotals('gross');
+        persistEmployeePayrollSettings();
     }
 
     // ★ Кнопка «6% САМОЗАНЯТОСТЬ»: включает/выключает надбавку и пересчитывает сумму
     function toggleSelfEmployment() {
-        const list = document.getElementById('adjBonusesList');
-        if (!list) return;
-        const existing = getSelfEmploymentRow();
-        if (existing) {
-            existing.remove();
-        } else {
-            const draft = list.querySelector('.adj-line-draft');
-            const rowHtml = adjustmentLineHtml('bonus', {
-                label: SELF_EMPLOYMENT_LABEL,
-                amount: 0
-            }, { selfEmployment: true });
-            if (draft) draft.insertAdjacentHTML('beforebegin', rowHtml);
-            else list.insertAdjacentHTML('beforeend', rowHtml);
-        }
+        const row = document.querySelector('#payrollRows [data-row-key="selfEmployment"]');
+        if (!row) return;
+        const active = row.dataset.active === '1';
+        row.dataset.active = active ? '0' : '1';
+        if (!active && !row.dataset.lineId) row.dataset.lineId = createAdjustmentLine().id;
         onAdjustmentsChanged();
     }
 
     document.getElementById('adminFinalPayInput')?.addEventListener('input', () => recalcAdminTotals('final'));
-    document.getElementById('adminDeductInput')?.addEventListener('input', () => recalcAdminTotals('gross'));
     document.getElementById('selfEmploymentBtn')?.addEventListener('click', toggleSelfEmployment);
 
     const payoutEditor = document.getElementById('payoutAdjustmentEditor');
     payoutEditor?.addEventListener('input', onAdjustmentsChanged);
     payoutEditor?.addEventListener('change', onAdjustmentsChanged);
 
+    // Первичная отрисовка сумм по строкам
+    recalcAdminTotals('gross');
+    lastSettingsDraftKey = JSON.stringify(readPayrollSettingsDraft());
     modal.classList.add('active');
     
     const markPaidBtn = document.getElementById('markPaidBtn');
@@ -3860,73 +4156,40 @@ function showRequestDetailsImpl(requestId) {
     markPaidBtn.addEventListener('click', async () => {
         if (markPaidBtn.dataset.busy === '1') return;
         try {
-            // ★ Финальная сумма к выплате: поле может быть пустым (тогда считаем автоматически).
-            // Непустое поле трактуем как ручной ввод администратора только если это корректное число.
+            const draft = computeDraft();
+            const { ordered, totals, settingsDraft } = draft;
+
             const finalInputEl = document.getElementById('adminFinalPayInput');
             const finalRaw = finalInputEl ? String(finalInputEl.value ?? '').trim() : '';
             const manualFinalVal = finalRaw === '' ? NaN : Number(finalRaw);
             const hasManualFinal = finalRaw !== '' && Number.isFinite(manualFinalVal) && manualFinalVal >= 0;
 
-            // Удержание аванса
-            let actualDeduct = activeAdv;
-            const deductInputEl = document.getElementById('adminDeductInput');
-            if (deductInputEl) actualDeduct = parseFloat(deductInputEl.value) || 0;
-            actualDeduct = Math.min(Math.max(actualDeduct, 0), activeAdv);
+            const finalPayToConfirm = hasManualFinal
+                ? Math.round(manualFinalVal)
+                : Math.round(ordered.netValue);
+            const wasOverridden = hasManualFinal && finalPayToConfirm !== Math.round(ordered.netValue);
 
-            const taxRate = payroll.dedRate;
-            const draftTotals = getDraftTotals();
-            const draftAdjustments = {
-                deductions: draftTotals.deductions,
-                bonuses: draftTotals.bonuses,
-                retouch: draftTotals.retouch
-            };
-            const manualDeduction = draftTotals.deductionsTotal;
-            // ★ Ретушь и надбавки администратора не облагаются вычетом — исключаем их из базы.
-            const retouchAmount = Number(draftTotals.retouchAmount) || 0;
-            const bonusesAmount = Number(draftTotals.bonusesTotal) || 0;
-            const nonDeductibleAmount = retouchAmount + bonusesAmount;
-            const calculatedTotal = (Number(stats.total) || 0) + draftTotals.additionsTotal;
-            const calculatedAfterTax = calculatedTotal - getDeductionBase(calculatedTotal, retouchAmount, bonusesAmount) * taxRate;
-
-            // ★ Финальная сумма на руки: если админ ввёл вручную — берём её, иначе считаем автоматически
-            let finalPayToConfirm;
-            if (hasManualFinal) {
-                finalPayToConfirm = Math.round(manualFinalVal);
-            } else {
-                finalPayToConfirm = Math.round(Math.max(0, calculatedAfterTax - manualDeduction - actualDeduct));
-            }
-
-            // ★ Без ручного переопределения сохраняем точное начисление (без обратного пересчёта с округлением)
-            let finalTotal = calculatedTotal;
-            let wasOverridden = false;
-            if (hasManualFinal) {
-                // final + deduct + manual = gross − (gross − ретушь − надбавки) × rate
-                const finalAfterTax = finalPayToConfirm + actualDeduct + manualDeduction;
-                const rateLeft = 1 - taxRate;
-                finalTotal = rateLeft > 0
-                    ? (finalAfterTax - nonDeductibleAmount * taxRate) / rateLeft
-                    : finalAfterTax;
-                wasOverridden = Math.round(finalTotal) !== Math.round(calculatedTotal);
-            }
-            const percentDeductionToStore = taxRate > 0
-                ? Math.round(getDeductionBase(finalTotal, retouchAmount, bonusesAmount) * taxRate)
-                : 0;
-
+            const actualDeduct = Math.max(0, Number(ordered.advanceDeduction) || 0);
             const remainingAdv = Math.max(0, activeAdv - actualDeduct);
+            const repayment = buildAdvanceRepayment(advanceList, actualDeduct, {
+                scheduled: settingsDraft.advanceRepay4Weeks
+            });
 
             let confirmText = `✅ Подтвердить выплату ${finalPayToConfirm.toLocaleString()} ₽?\n\n`;
             if (wasOverridden) {
                 confirmText += `⚠️ Сумма изменена вручную:\n` +
-                               `   Автоматически: ${Math.round(calculatedTotal).toLocaleString()} ₽\n` +
-                               `   Стало: ${Math.round(finalTotal).toLocaleString()} ₽ (до вычета)\n\n`;
+                               `   Автоматически: ${Math.round(ordered.netValue).toLocaleString()} ₽\n` +
+                               `   Стало: ${finalPayToConfirm.toLocaleString()} ₽\n\n`;
             }
-            confirmText += `Удержано аванса: ${actualDeduct.toLocaleString()} ₽\n` +
-                           `Остаток аванса: ${remainingAdv.toLocaleString()} ₽\n\n` +
-                           (remainingAdv > 0
-                               ? `⚠️ Остаток ${remainingAdv.toLocaleString()} ₽ перенесётся на будущие недели.`
-                               : `✅ Аванс будет полностью погашен.`);
+            confirmText += `Удержано аванса: ${Math.round(actualDeduct).toLocaleString()} ₽\n` +
+                           `Остаток аванса: ${Math.round(remainingAdv).toLocaleString()} ₽\n`;
+            if (activeAdv > 0 && settingsDraft.advanceRepay4Weeks) {
+                confirmText += `Система возврата за ${ADVANCE_REPAY_WEEKS} недели: по 25% в неделю.\n`;
+            }
+            confirmText += `\n` + (remainingAdv > 0
+                ? `⚠️ Остаток ${Math.round(remainingAdv).toLocaleString()} ₽ перенесётся на будущие недели.`
+                : `✅ Аванс будет полностью погашен.`);
 
-            // ★ Подтверждение рисуем внутри модалки (window.confirm могут блокировать браузеры/webview)
             const confirmed = await showInlineConfirm(confirmText, {
                 confirmLabel: `✅ Подтвердить выплату ${finalPayToConfirm.toLocaleString()} ₽`
             });
@@ -3939,7 +4202,11 @@ function showRequestDetailsImpl(requestId) {
 
             try {
                 // ★ Сохраняем надбавки/вычеты/ретушь именно за эту неделю
-                const adjustmentPayload = toFirestoreAdjustments(draftAdjustments);
+                const adjustmentPayload = toFirestoreAdjustments({
+                    deductions: totals.deductions,
+                    bonuses: totals.bonuses,
+                    retouch: totals.retouch
+                });
                 const adjustmentHasData = adjustmentPayload.deductions.length > 0
                     || adjustmentPayload.bonuses.length > 0
                     || (adjustmentPayload.retouch.enabled && adjustmentPayload.retouch.count > 0);
@@ -3959,31 +4226,48 @@ function showRequestDetailsImpl(requestId) {
                     try { await deleteDoc(adjustmentRef); } catch (e) { /* документа могло не быть */ }
                 }
 
+                // ★ Сохраняем индивидуальные настройки сотрудника из модалки:
+                // процент вычета, вкл/выкл процента, порядок строк, система возврата аванса
+                await setDoc(doc(db, 'salarySettings', request.employeeId), {
+                    deductRate: settingsDraft.deductRate,
+                    deductionDisabled: !settingsDraft.percentEnabled,
+                    rowOrder: settingsDraft.rowOrder,
+                    advanceRepay4Weeks: settingsDraft.advanceRepay4Weeks,
+                    updatedAt: new Date().toISOString()
+                }, { merge: true });
+
                 await updateDoc(doc(db, 'salaryRequests', requestId), {
                     status: 'paid',
                     paidAt: new Date().toISOString(),
                     paidBy: currentUser?.email || 'admin',
-                    paidAmount: Math.round(finalPayToConfirm),
-                    deductAmount: actualDeduct,
+                    paidAmount: finalPayToConfirm,
+                    deductAmount: Math.round(actualDeduct * 100) / 100,
                     // ★ Сохраняем фактическую и рассчитанную суммы для аудита
-                    total: Math.round(finalTotal),
-                    calculatedTotal: Math.round(calculatedTotal),
+                    total: Math.round(ordered.grossTotal),
+                    calculatedTotal: Math.round(ordered.grossTotal),
                     manualOverride: wasOverridden,
-                    deductionApplied: hasDed,
-                    deductRatePercent: payroll.dedRatePercent,
-                    percentDeduction: percentDeductionToStore,
-                    bonusesTotal: Math.round(draftTotals.bonusesTotal + draftTotals.retouchAmount),
-                    manualDeductionsTotal: Math.round(manualDeduction),
-                    retouchAmount: Math.round(draftTotals.retouchAmount),
-                    retouchCount: draftTotals.retouch.count,
-                    retouchRate: draftTotals.retouch.rate,
-                    bonuses: draftTotals.bonuses,
-                    deductions: draftTotals.deductions,
-                    adjustments: draftAdjustments
+                    deductionApplied: ordered.percentRate > 0,
+                    deductRatePercent: ordered.percentRatePercent,
+                    percentDeduction: Math.round(ordered.percentDeduction),
+                    bonusesTotal: Math.round(ordered.bonusesTotal),
+                    manualDeductionsTotal: Math.round(ordered.deductionsTotal),
+                    retouchAmount: Math.round(totals.retouchAmount),
+                    retouchCount: totals.retouch.count,
+                    retouchRate: totals.retouch.rate,
+                    bonuses: totals.bonuses,
+                    deductions: totals.deductions,
+                    adjustments: {
+                        deductions: totals.deductions,
+                        bonuses: totals.bonuses,
+                        retouch: totals.retouch
+                    },
+                    rowOrder: settingsDraft.rowOrder,
+                    advanceRepay4Weeks: settingsDraft.advanceRepay4Weeks,
+                    advanceAllocations: repayment.allocations
                 });
                 await logAction('salary_paid', { 
                     employeeName: request.employeeName, 
-                    amount: Math.round(finalPayToConfirm),
+                    amount: finalPayToConfirm,
                     deductedAdvance: actualDeduct
                 });
                 // ★ Убираем уведомление о запросе ЗП у админа (прочитано/скрыто)
@@ -3995,38 +4279,25 @@ function showRequestDetailsImpl(requestId) {
                     employeeId: request.employeeId,
                     type: 'salary_paid',
                     title: 'Зарплата выплачена',
-                    body: `${request.employeeName}: ${Math.round(finalPayToConfirm).toLocaleString('ru-RU')} ₽ за неделю${request.weekKey ? ' ' + request.weekKey : ''}.`,
+                    body: `${request.employeeName}: ${finalPayToConfirm.toLocaleString('ru-RU')} ₽ за неделю${request.weekKey ? ' ' + request.weekKey : ''}.`,
                     url: 'employee-view.html'
                 });
                 
-                // ★ ЧАСТИЧНОЕ СПИСАНИЕ АВАНСА
-                if (actualDeduct > 0 && allAdvances[request.employeeId]?.list) {
-                    let remainingToDeduct = actualDeduct;
-                    
-                    for (const adv of allAdvances[request.employeeId].list) {
-                        if (remainingToDeduct <= 0) break;
-                        
-                        const advRemaining = adv.remainingAmount !== undefined ? adv.remainingAmount : adv.amount;
-                        if (advRemaining <= 0) continue;
-
-                        const deductFromThis = Math.min(advRemaining, remainingToDeduct);
-                        const newRemaining = advRemaining - deductFromThis;
-                        
-                        await updateDoc(doc(db, 'salaryAdvances', adv.id), {
-                            remainingAmount: newRemaining,
-                            // Если остаток 0 — закрываем
-                            status: newRemaining === 0 ? 'repaid' : 'active',
-                            repaidAt: newRemaining === 0 ? new Date().toISOString() : null
-                        });
-                        
-                        remainingToDeduct -= deductFromThis;
-                    }
+                // ★ Списание аванса по графику (система 4 недель) или по сумме сотрудника
+                for (const upd of repayment.updates) {
+                    await updateDoc(doc(db, 'salaryAdvances', upd.id), {
+                        remainingAmount: upd.remainingAmount,
+                        status: upd.status,
+                        repaidAt: upd.repaidAt,
+                        repaymentWeeksPaid: upd.repaymentWeeksPaid,
+                        repaymentWeeksTotal: ADVANCE_REPAY_WEEKS
+                    });
                 }
 
                 modal.classList.remove('active');
                 // ★ Добавляем инфу про перенос в уведомление
                 const notifText = remainingAdv > 0 
-                    ? `✅ Выплачено! Остаток аванса ${remainingAdv.toLocaleString()} ₽ перенесён на след. недели.`
+                    ? `✅ Выплачено! Остаток аванса ${Math.round(remainingAdv).toLocaleString()} ₽ перенесён на след. недели.`
                     : `✅ Выплата ${request.employeeName} подтверждена!`;
                 showNotification(notifText);
                 
@@ -4073,29 +4344,45 @@ function showRequestDetailsImpl(requestId) {
                     paidAmount: 0
                 });
                 
-                // Восстанавливаем аванс
-                const deductAmount = Number(request.deductAmount || 0);
-                if (deductAmount > 0) {
-                    const advList = allAdvances[request.employeeId]?.list || [];
-                    if (advList.length > 0) {
-                        const adv = advList[0];
-                        const advRemaining = adv.remainingAmount !== undefined ? adv.remainingAmount : adv.amount;
-                        await updateDoc(doc(db, 'salaryAdvances', adv.id), {
-                            remainingAmount: advRemaining + deductAmount,
+                // Восстанавливаем аванс точно по сохранённым аллокациям
+                const allocations = Array.isArray(request.advanceAllocations) ? request.advanceAllocations : null;
+                if (allocations && allocations.length > 0) {
+                    for (const alloc of allocations) {
+                        if (!alloc?.id) continue;
+                        const remainingBefore = Number(alloc.remainingBefore);
+                        const weeksBefore = Number(alloc.weeksPaidBefore);
+                        await updateDoc(doc(db, 'salaryAdvances', alloc.id), {
+                            remainingAmount: Number.isFinite(remainingBefore) ? remainingBefore : (Number(alloc.amount) || 0),
                             status: 'active',
-                            repaidAt: null
+                            repaidAt: null,
+                            repaymentWeeksPaid: Number.isFinite(weeksBefore) ? weeksBefore : 0
                         });
-                    } else {
-                        await addDoc(collection(db, 'salaryAdvances'), {
-                            employeeId: request.employeeId,
-                            employeeName: request.employeeName,
-                            amount: deductAmount,
-                            remainingAmount: deductAmount,
-                            type: 'advance_restore',
-                            status: 'active',
-                            createdAt: new Date().toISOString(),
-                            comment: 'Восстановление при отмене выплаты'
-                        });
+                    }
+                } else {
+                    // Старые выплаты без аллокаций — прежняя логика
+                    const deductAmount = Number(request.deductAmount || 0);
+                    if (deductAmount > 0) {
+                        const advList = allAdvances[request.employeeId]?.list || [];
+                        if (advList.length > 0) {
+                            const adv = advList[0];
+                            const advRemaining = adv.remainingAmount !== undefined ? adv.remainingAmount : adv.amount;
+                            await updateDoc(doc(db, 'salaryAdvances', adv.id), {
+                                remainingAmount: advRemaining + deductAmount,
+                                status: 'active',
+                                repaidAt: null
+                            });
+                        } else {
+                            await addDoc(collection(db, 'salaryAdvances'), {
+                                employeeId: request.employeeId,
+                                employeeName: request.employeeName,
+                                amount: deductAmount,
+                                remainingAmount: deductAmount,
+                                type: 'advance_restore',
+                                status: 'active',
+                                createdAt: new Date().toISOString(),
+                                comment: 'Восстановление при отмене выплаты'
+                            });
+                        }
                     }
                 }
                 showNotification('🔄 Выплата отменена, аванс восстановлен. Статус: Ожидает.');
@@ -4117,8 +4404,7 @@ function showRequestDetailsImpl(requestId) {
     document.getElementById('closeRequestBtn').addEventListener('click', () => modal.classList.remove('active'));
 }
 
-// ★ Обёртка: любая ошибка открытия окна запроса показывается пользователю,
-// а не молча теряется в консоли.
+// Wrapper: any error opening request window is shown to the user
 window.showRequestDetails = function(requestId) {
     try {
         showRequestDetailsImpl(requestId);
@@ -4142,21 +4428,27 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
     const weekData = getWeekDataForEmployee(employeeId, weekKey, dates);
     const settings = getEmployeeSettings(employeeId);
     const stats = calculateWeekPay(weekData, settings);
-    const activeAdv = allAdvances[employeeId]?.total || 0;
-    // Аванс по умолчанию не удерживаем: его можно указать в окне подтверждения выплаты
+    const activeAdv = Number(allAdvances[employeeId]?.total) || 0;
+    const advanceList = allAdvances[employeeId]?.list || [];
+    // Система 4 недель включена → сразу закладываем 25% аванса;
+    // выключена → ручная выплата создаётся без удержания (сумму задаёт сотрудник в запросе).
+    const initialDeduct = activeAdv > 0 && settings.advanceRepay4Weeks
+        ? Math.min(getScheduledAdvanceDeduction(advanceList).totalDue, activeAdv)
+        : 0;
     const payroll = calculatePayroll({
         employeeId,
         settings,
         stats,
         weekKey,
-        activeAdvance: activeAdv,
-        useAdvance: false
+        activeAdvance: initialDeduct,
+        useAdvance: initialDeduct > 0,
+        advanceDeduction: initialDeduct
     });
 
     // ★ Подтверждение рисуем внутри приложения (window.confirm могут блокировать браузеры/webview)
     const confirmed = await showAppConfirm({
         title: '💸 Создание выплаты',
-        message: `Создать выплату для «${emp.name}» за ${weekRange}?\n\nНачислено: ${Math.round(payroll.grossTotal).toLocaleString()} ₽\nК выплате: ${Math.round(payroll.netValue).toLocaleString()} ₽\nДней: ${days}, Часов: ${totalHours.toFixed(1)}\n\nПосле этого откроется окно подтверждения, где можно удержать аванс.`,
+        message: `Создать выплату для «${emp.name}» за ${weekRange}?\n\nНачислено: ${Math.round(payroll.grossTotal).toLocaleString()} ₽\nК выплате: ${Math.round(payroll.netValue).toLocaleString()} ₽\nДней: ${days}, Часов: ${totalHours.toFixed(1)}\n\nПосле этого откроется окно подтверждения с расчётными строками.`,
         confirmLabel: '💸 Создать выплату'
     });
     if (!confirmed) return;
@@ -4180,7 +4472,7 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
             adjustments: payroll.adjustments,
             sundayBonus: stats.sundayBonus || 0,
             advances: activeAdv,
-            deductAmount: 0,
+            deductAmount: initialDeduct,
             finalPay: Math.round(payroll.netValue),   // ★ без float-хвоста
             deductionApplied: payroll.hasDed,
             netPay: Math.round(payroll.netValue),
@@ -4227,15 +4519,13 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
 // ★ Переключатель аванса
 window.toggleAdminAdvance = function(isChecked) {
     useAdvanceInAdminCalc = isChecked;
-    localStorage.setItem('admin_useAdvanceInAdminCalc', isChecked); // зеркало для мгновенного рендера
+    writeMirror('admin_useAdvanceInAdminCalc', isChecked);
     renderSalary();
     renderAdvanceToggle();
     // Сохраняем выбор в БД, чтобы он действовал во всех браузерах
-    setDoc(doc(db, 'settings', 'bitrix24'), { adminUseAdvanceInAdminCalc: !!isChecked }, { merge: true })
-        .catch((error) => {
-            console.error('Ошибка сохранения настройки аванса в БД:', error);
-            showNotification('❌ Не удалось сохранить настройку аванса в БД: ' + (error?.message || error), true);
-        });
+    saveGlobalSettings({ adminUseAdvanceInAdminCalc: !!isChecked }, 'вычет аванса').then((ok) => {
+        if (ok) showNotification(isChecked ? '✅ Аванс будет вычитаться' : '✅ Аванс не вычитается');
+    });
 };
 
 console.log('✅ Админ-панель загружена');

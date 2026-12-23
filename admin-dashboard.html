@@ -14,9 +14,11 @@
     <link rel="modulepreload" href="./modules/calculator.js">
     <link rel="modulepreload" href="./modules/attendance.js">
     <link rel="modulepreload" href="./modules/audit.js">
-    <link rel="modulepreload" href="./modules/deductions.js?v=20261219">
-    <link rel="modulepreload" href="./modules/adjustments.js?v=20261220">
-    <link rel="modulepreload" href="./modules/roles.js?v=20261220">
+    <link rel="modulepreload" href="./modules/deductions.js?v=20261223">
+    <link rel="modulepreload" href="./modules/adjustments.js?v=20261223">
+    <link rel="modulepreload" href="./modules/payroll.js?v=20261223">
+    <link rel="modulepreload" href="./modules/advances.js?v=20261223">
+    <link rel="modulepreload" href="./modules/roles.js?v=20261223">
     <style>
 
                 /* ===== КАРТОЧКИ ДЛЯ МОБИЛКИ ===== */
@@ -1691,6 +1693,187 @@
             color: var(--red);
         }
 
+        /* ★ Расчётные строки в модалке ЗП */
+        .payroll-editor {
+            background: rgba(255,255,255,.025);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 12px 14px;
+            margin-bottom: 16px;
+        }
+        .payroll-editor-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+        }
+        .payroll-editor-hint {
+            font-size: .66rem;
+            color: var(--mut);
+            background: rgba(255,181,46,.08);
+            border: 1px dashed rgba(255,181,46,.35);
+            border-radius: 8px;
+            padding: 5px 8px;
+            line-height: 1.35;
+        }
+        #payrollRows {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .payroll-row {
+            background: rgba(255,255,255,.035);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .payroll-row[data-row-key="base"] {
+            border-color: rgba(255,181,46,.35);
+            background: rgba(255,181,46,.05);
+        }
+        .payroll-row-head {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 10px;
+        }
+        .payroll-row-move {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            flex: 0 0 auto;
+        }
+        .payroll-move-btn {
+            width: 28px;
+            height: 22px;
+            padding: 0;
+            border-radius: 6px;
+            border: 1px solid var(--line);
+            background: rgba(255,255,255,.05);
+            color: var(--amber2);
+            font-size: .8rem;
+            line-height: 1;
+            cursor: pointer;
+        }
+        .payroll-move-btn:hover:not(:disabled) {
+            border-color: var(--amber);
+            background: rgba(255,181,46,.15);
+        }
+        .payroll-move-btn:disabled {
+            opacity: .25;
+            cursor: default;
+        }
+        .payroll-row-title {
+            flex: 1 1 auto;
+            min-width: 0;
+            font-size: .82rem;
+            font-weight: 700;
+            color: var(--txt);
+            line-height: 1.25;
+        }
+        .payroll-row-sub {
+            font-size: .64rem;
+            color: var(--mut);
+            font-weight: 400;
+            margin-top: 2px;
+        }
+        .payroll-row-amount {
+            flex: 0 0 auto;
+            font-family: var(--mono);
+            font-size: .86rem;
+            font-weight: 700;
+            white-space: nowrap;
+            color: var(--amber2);
+        }
+        .payroll-row-body {
+            border-top: 1px dashed var(--line);
+            padding: 10px 12px 12px;
+            background: rgba(0,0,0,.12);
+        }
+        .payroll-row-hint {
+            font-size: .66rem;
+            color: var(--mut);
+            line-height: 1.4;
+            margin: 4px 0 6px;
+        }
+        .payroll-check {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            font-size: .8rem;
+            color: var(--txt);
+            margin-bottom: 6px;
+        }
+        .payroll-check input[type="checkbox"] {
+            width: auto;
+            cursor: pointer;
+            transform: scale(1.25);
+            flex: 0 0 auto;
+        }
+        .payroll-inline-field {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            flex-wrap: wrap;
+            font-size: .78rem;
+            color: var(--mut);
+        }
+        .payroll-rate-input {
+            width: 78px;
+            padding: 6px 8px;
+            border-radius: 6px;
+            border: 1px solid var(--teal);
+            background: rgba(62,207,168,.08);
+            color: var(--txt);
+            text-align: center;
+            font-family: var(--mono);
+            font-weight: 700;
+            font-size: .9rem;
+        }
+        .payroll-subblock {
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px dashed var(--line);
+        }
+        .payroll-subtitle {
+            font-size: .68rem;
+            color: var(--mut);
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: .05em;
+        }
+        .payroll-two-col {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        .payroll-total-line {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            background: rgba(62,207,168,.08);
+            border: 1px dashed var(--teal);
+            border-radius: 8px;
+            padding: 8px 10px;
+            margin-top: 6px;
+            font-size: .76rem;
+            color: var(--mut);
+        }
+        .payroll-total-line b {
+            color: var(--teal);
+            font-family: var(--mono);
+            font-size: .9rem;
+        }
+        @media (max-width: 560px) {
+            .payroll-two-col { grid-template-columns: 1fr; }
+            .payroll-row-head { gap: 7px; padding: 8px; }
+            .payroll-row-body { padding: 8px 9px 10px; }
+        }
+
     </style>
 </head>
 <body>
@@ -1729,7 +1912,6 @@
                 <span class="week-label" id="salaryWeekLabel">Неделя</span>
                 <button id="salaryWeekNext">▶</button>
                 <button class="btn-sm amber" id="refreshSalaryBtn" style="padding:8px 20px;font-size:.85rem;">🔄 Обновить</button>
-                <button class="bitrix-btn" id="sendBitrixBtn">📤 Отправить в Битрикс24</button>
             </div>
             <div class="table-wrap" id="salaryTableWrap">
                 <div class="loading" id="salaryLoading">Загрузка...</div>
@@ -1803,6 +1985,8 @@
                 <div class="settings-card-desc">
                     Учитывать активный аванс сотрудника при расчёте колонки «К выплате».
                     Настройка хранится в базе данных и действует во всех браузерах.
+                    Индивидуальная система возврата за 4 недели (по 25% в неделю) включается
+                    у каждого сотрудника отдельно в модалке ЗП и сохраняется в его настройках.
                 </div>
                 <div class="settings-toggle-row">
                     <div class="settings-toggle-text">
@@ -1833,6 +2017,15 @@
                         <option value="employee">👥 По сотрудникам</option>
                     </select>
                 </div>
+            </div>
+
+            <div class="settings-card">
+                <div class="settings-card-title">📤 Отправка отчёта в Битрикс24</div>
+                <div class="settings-card-desc">
+                    Редко используемая общая настройка: ручная отправка сводного отчёта по зарплате
+                    в чат Битрикс24. Перенесено из вкладки «Зарплата», чтобы не мешать основному расчёту.
+                </div>
+                <button class="bitrix-btn" id="sendBitrixBtn" style="width:100%; justify-content:center;">📤 Отправить в Битрикс24</button>
             </div>
 
             <div class="settings-card">
@@ -1895,7 +2088,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin-dashboard.js?v=20261221a"></script>
-    <script type="module" src="mobile-native.js"></script>
+    <script type="module" src="admin-dashboard.js?v=20261223a"></script>
+    <script type="module" src="mobile-native.js?v=20261223a"></script>
 </body>
 </html>

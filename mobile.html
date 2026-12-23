@@ -431,6 +431,11 @@
         setBusy($('adminSubmit'), true, 'Вход…');
         try {
             await signInWithEmailAndPassword(auth, email, password);
+            // Активная роль — администратор: не даём старой сессии сотрудника
+            // перехватить автозапуск страницы при следующем входе в приложение.
+            localStorage.removeItem(SESSION_KEY);
+            localStorage.removeItem('selectedEmployeeId');
+            employeeSession = null;
             location.replace('admin-dashboard.html');
         } catch (err) {
             const map = {
@@ -471,6 +476,9 @@
                 setError($('employeeError'), 'Заявка ещё не одобрена администратором');
                 return;
             }
+            // Активная роль — сотрудник: снимаем возможную сессию администратора,
+            // чтобы при повторном входе открылась именно страница сотрудника.
+            try { if (auth.currentUser) await signOut(auth); } catch (e) { console.warn('signOut before employee login:', e); }
             employeeSession = { id: emp.id, name: emp.name || 'Сотрудник', pin, ts: Date.now() };
             localStorage.setItem(SESSION_KEY, JSON.stringify(employeeSession));
             localStorage.setItem('selectedEmployeeId', emp.id);
@@ -542,17 +550,36 @@
         }
     });
 
+    const isNativeApp = !!window.Capacitor?.isNativePlatform?.();
+    const explicitRole = new URLSearchParams(location.search).get('role');
+    let authChecked = false;
+
+    // В мобильном приложении при повторном входе сразу открываем страницу
+    // уже вошедшего сотрудника или администратора (без повторного логина).
+    function maybeAutoOpenSession() {
+        if (!isNativeApp || !authChecked) return;
+        if (explicitRole === 'employee' || explicitRole === 'admin') return;
+        if (currentAdmin) {
+            location.replace('admin-dashboard.html');
+            return;
+        }
+        if (employeeSession?.id) {
+            location.replace('employee-view.html');
+        }
+    }
+
     onAuthStateChanged(auth, (user) => {
         currentAdmin = user;
+        authChecked = true;
         renderSession();
+        maybeAutoOpenSession();
     });
 
     renderSession();
 
     // Если пришли по прямой ссылке ?role=employee / ?role=admin
-    const role = new URLSearchParams(location.search).get('role');
-    if (role === 'employee') showScreen('employeeScreen');
-    else if (role === 'admin') showScreen('adminScreen');
+    if (explicitRole === 'employee') showScreen('employeeScreen');
+    else if (explicitRole === 'admin') showScreen('adminScreen');
     else showScreen('roleScreen');
 
     // Обработка системной кнопки «Назад» внутри экранов входа
@@ -571,6 +598,6 @@
         return true;
     };
 </script>
-<script type="module" src="mobile-native.js"></script>
+<script type="module" src="mobile-native.js?v=20261223a"></script>
 </body>
 </html>
