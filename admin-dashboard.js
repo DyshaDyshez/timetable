@@ -41,8 +41,10 @@ import {
     SELF_EMPLOYMENT_RATE,
     SELF_EMPLOYMENT_LABEL,
     isSelfEmploymentBonus,
-    normalizeBonusLabel
-} from './modules/adjustments.js?v=20261223';
+    normalizeBonusLabel,
+    withCarryBonuses,
+    toCarryBonuses
+} from './modules/adjustments.js?v=20261224';
 import {
     calculateOrderedPayroll,
     normalizePayrollRowOrder,
@@ -92,7 +94,7 @@ let allSchedules = {};
 let allAdjustments = {};
 let currentSalaryWeek = 0;
 // ★ Читаем сохранённое значение из localStorage (по умолчанию true, если ничего нет)
-let useAdvanceInAdminCalc = localStorage.getItem('admin_useAdvanceInCalc') !== 'false';
+let useAdvanceInAdminCalc = localStorage.getItem('admin_useAdvanceInAdminCalc') !== 'false';
 let currentAttWeek = 0;
 let currentScheduleWeek = 0;
 let isRendering = false;
@@ -384,21 +386,27 @@ function renderAdvanceToggle(overrideText) {
 document.getElementById('adminAdvanceEnabled')?.addEventListener('change', async (e) => {
     const cb = e.target;
     const checked = cb.checked;
+    const prev = !checked;
+    globalSettingsLoadSeq++;
+    globalSettingsSaving = true;
     cb.disabled = true;
     useAdvanceInAdminCalc = checked;
-    writeMirror('admin_useAdvanceInAdminCalc', checked);
     renderAdvanceToggle('Сохранение в БД...');
     if (activeTab === 'salary') renderSalary();
     try {
         const ok = await saveGlobalSettings({ adminUseAdvanceInAdminCalc: checked }, 'вычет аванса');
         if (ok) {
+            writeMirror('admin_useAdvanceInAdminCalc', checked);
             renderAdvanceToggle();
             showNotification(checked ? '✅ Аванс будет вычитаться' : '✅ Аванс не вычитается');
         } else {
-            renderAdvanceToggle((checked ? 'Включено' : 'Выключено')
-                + ' — не удалось сохранить в БД, попробуйте ещё раз');
+            useAdvanceInAdminCalc = prev;
+            writeMirror('admin_useAdvanceInAdminCalc', prev);
+            renderAdvanceToggle('Не удалось сохранить — вернули прежнее значение');
+            if (activeTab === 'salary') renderSalary();
         }
     } finally {
+        globalSettingsSaving = false;
         cb.disabled = false;
     }
 });
@@ -406,22 +414,25 @@ document.getElementById('adminAdvanceEnabled')?.addEventListener('change', async
 document.getElementById('showOvertimeRule')?.addEventListener('change', async (e) => {
     const cb = e.target;
     const checked = cb.checked;
+    const prev = !checked;
     globalSettingsLoadSeq++;
+    globalSettingsSaving = true;
     cb.disabled = true;
-    writeMirror(SHOW_OVERTIME_MIRROR_KEY, checked);
     renderShowOvertimeToggle(checked, 'Сохранение в БД...');
     try {
         const ok = await saveGlobalSettings({ showOvertimeRule: checked }, 'пункт «Переработка»');
         if (ok) {
+            writeMirror(SHOW_OVERTIME_MIRROR_KEY, checked);
             renderShowOvertimeToggle(checked);
             showNotification(checked
                 ? '✅ Пункт 03 «Переработка» включён в employee-view'
                 : '✅ Пункт 03 «Переработка» скрыт в employee-view');
         } else {
-            renderShowOvertimeToggle(checked, (checked ? 'Включено' : 'Выключено')
-                + ' — не удалось сохранить в БД, попробуйте ещё раз');
+            writeMirror(SHOW_OVERTIME_MIRROR_KEY, prev);
+            renderShowOvertimeToggle(prev, 'Не удалось сохранить — вернули прежнее значение');
         }
     } finally {
+        globalSettingsSaving = false;
         cb.disabled = false;
     }
 });
@@ -434,14 +445,25 @@ function renderAttendanceViewControl() {
 document.getElementById('attendanceViewSelect')?.addEventListener('change', async (e) => {
     const sel = e.target;
     const mode = sel.value === 'employee' ? 'employee' : 'day';
+    const prev = attViewMode;
+    globalSettingsLoadSeq++;
+    globalSettingsSaving = true;
     sel.disabled = true;
     attViewMode = mode;
-    writeMirror('att_view_mode', mode);
     if (activeTab === 'attendance') renderAttendance();
     try {
         const ok = await saveGlobalSettings({ attendanceViewMode: mode }, 'вид посещаемости');
-        if (ok) showNotification('✅ Вид посещаемости сохранён в БД');
+        if (ok) {
+            writeMirror('att_view_mode', mode);
+            showNotification('✅ Вид посещаемости сохранён в БД');
+        } else {
+            attViewMode = prev;
+            writeMirror('att_view_mode', prev);
+            renderAttendanceViewControl();
+            if (activeTab === 'attendance') renderAttendance();
+        }
     } finally {
+        globalSettingsSaving = false;
         sel.disabled = false;
     }
 });
@@ -673,7 +695,9 @@ function getEmployeeSettings(employeeId) {
                 : defaultDeductRate,
             deductionDisabled: s.deductionDisabled === true,
             rowOrder: normalizePayrollRowOrder(s.rowOrder),
-            advanceRepay4Weeks: s.advanceRepay4Weeks === true
+            // ★ По умолчанию система вычета аванса 25% включена;
+            // отключается только если админ явно сохранил false
+            advanceRepay4Weeks: s.advanceRepay4Weeks !== false
         };
     }
     return { 
@@ -685,13 +709,39 @@ function getEmployeeSettings(employeeId) {
         deductRate: defaultDeductRate,
         deductionDisabled: false,
         rowOrder: normalizePayrollRowOrder([]),
-        advanceRepay4Weeks: false
+        advanceRepay4Weeks: true
     };
 }
 
-/** Дополнительные начисления/удержания за неделю */
+/** Дополнительные начисления/удержания за неделю (с переносом постоянных надбавок) */
 function getWeekAdjustments(employeeId, weekKey) {
-    return normalizeAdjustments(allAdjustments[employeeId + '_' + weekKey] || {});
+    const rawWeek = allAdjustments[employeeId + '_' + weekKey] || {};
+    const employeeSettings = allSettings[employeeId] || {};
+    const sourceWeek = employeeSettings.carryBonusesSourceWeek || '';
+    // Переносим надбавки только начиная с недели, в которой их задали,
+    // чтобы не менять задним числом прошлые недели.
+    const carryBonuses = (!sourceWeek || String(weekKey) >= String(sourceWeek))
+        ? (employeeSettings.carryBonuses || [])
+        : [];
+    return normalizeAdjustments(withCarryBonuses(rawWeek, carryBonuses) || {});
+}
+
+/** Постоянные ручные надбавки: обновляем только если правим не старую (до источника) неделю */
+function getCarryBonusesUpdate(employeeId, weekKey, manualBonuses = []) {
+    const saved = allSettings[employeeId] || {};
+    const existingSource = saved.carryBonusesSourceWeek || '';
+    const existingCarry = toCarryBonuses({ bonuses: saved.carryBonuses || [] });
+    const week = String(weekKey || '');
+    if (existingSource && week && week < String(existingSource)) {
+        return {
+            carryBonuses: existingCarry,
+            carryBonusesSourceWeek: existingSource
+        };
+    }
+    return {
+        carryBonuses: toCarryBonuses({ bonuses: manualBonuses }),
+        carryBonusesSourceWeek: weekKey
+    };
 }
 
 /**
@@ -2048,7 +2098,7 @@ function payoutAdjustmentEditorHtml({
                 body: `
                     <label class="payroll-check">
                         <input type="checkbox" id="payrollAdvanceRepay4" ${systemEnabled ? 'checked' : ''}>
-                        <span>Возврат аванса за 4 недели (по 25% в неделю)</span>
+                        <span>Вычет аванса 25% — возврат за 4 недели</span>
                     </label>
                     <div id="payrollAdvanceHint" class="payroll-row-hint">${hint}</div>
                 `
@@ -2173,7 +2223,7 @@ window.showEmployeeSettings = function(employeeId) {
             <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:.85rem;">
                 <input type="checkbox" id="set_advanceRepay4Weeks" ${settings.advanceRepay4Weeks ? 'checked' : ''}
                        style="width:auto; cursor:pointer; transform:scale(1.3);">
-                <span>Возврат аванса за 4 недели (по 25% в неделю)</span>
+                <span>Вычет аванса 25% — возврат за 4 недели</span>
             </label>
             <div style="font-size:.65rem; color:var(--mut); margin-top:6px;">
                 Если включено, при каждой выплате ЗП автоматически удерживается 25% от суммы аванса — за 4 зарплаты аванс гасится полностью.
@@ -2388,6 +2438,7 @@ window.showEmployeeSettings = function(employeeId) {
                 role: data.role,
                 advanceRepay4Weeks: data.advanceRepay4Weeks,
                 rowOrder: data.rowOrder,
+                ...getCarryBonusesUpdate(employeeId, weekKey, bonusLines),
                 updatedAt: new Date().toISOString()
             };
             
@@ -4295,6 +4346,7 @@ function showRequestDetailsImpl(requestId) {
                     deductionDisabled: !settingsDraft.percentEnabled,
                     rowOrder: settingsDraft.rowOrder,
                     advanceRepay4Weeks: settingsDraft.advanceRepay4Weeks,
+                    ...getCarryBonusesUpdate(request.employeeId, request.weekKey, totals.bonuses),
                     updatedAt: new Date().toISOString()
                 }, { merge: true });
 
@@ -4580,14 +4632,25 @@ window.manualPayout = async function(employeeId, weekKey, total, days, totalHour
 
 // ★ Переключатель аванса
 window.toggleAdminAdvance = function(isChecked) {
+    const prev = useAdvanceInAdminCalc;
+    globalSettingsLoadSeq++;
+    globalSettingsSaving = true;
     useAdvanceInAdminCalc = isChecked;
-    writeMirror('admin_useAdvanceInAdminCalc', isChecked);
     renderSalary();
-    renderAdvanceToggle();
+    renderAdvanceToggle('Сохранение в БД...');
     // Сохраняем выбор в БД, чтобы он действовал во всех браузерах
-    saveGlobalSettings({ adminUseAdvanceInAdminCalc: !!isChecked }, 'вычет аванса').then((ok) => {
-        if (ok) showNotification(isChecked ? '✅ Аванс будет вычитаться' : '✅ Аванс не вычитается');
-    });
+    return saveGlobalSettings({ adminUseAdvanceInAdminCalc: !!isChecked }, 'вычет аванса').then((ok) => {
+        if (ok) {
+            writeMirror('admin_useAdvanceInAdminCalc', isChecked);
+            renderAdvanceToggle();
+            showNotification(isChecked ? '✅ Аванс будет вычитаться' : '✅ Аванс не вычитается');
+        } else {
+            useAdvanceInAdminCalc = prev;
+            writeMirror('admin_useAdvanceInAdminCalc', prev);
+            renderAdvanceToggle('Не удалось сохранить — вернули прежнее значение');
+            renderSalary();
+        }
+    }).finally(() => { globalSettingsSaving = false; });
 };
 
 console.log('✅ Админ-панель загружена');

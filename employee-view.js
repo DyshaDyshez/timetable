@@ -24,8 +24,10 @@ import {
     SYSADMIN_BONUS_DEFAULT_LABEL,
     RETOUCH_DEFAULT_RATE,
     SELF_EMPLOYMENT_LABEL,
-    isSelfEmploymentBonus
-} from './modules/adjustments.js?v=20261223';
+    isSelfEmploymentBonus,
+    withCarryBonuses,
+    normalizeCarryBonuses
+} from './modules/adjustments.js?v=20261224';
 import { calculateOrderedPayroll, normalizePayrollRowOrder } from './modules/payroll.js?v=20261223';
 import {
     ADVANCE_REPAY_WEEKS,
@@ -134,7 +136,8 @@ let settings = {
     deductionDisabled: false,
     role: '',
     rowOrder: normalizePayrollRowOrder([]),
-    advanceRepay4Weeks: false
+    advanceRepay4Weeks: true,
+    carryBonuses: []
 };
 
 // Для календаря
@@ -425,8 +428,19 @@ function applySettingsData(data) {
         deductionDisabled: data.deductionDisabled === true,
         role: data.role || '',
         rowOrder: normalizePayrollRowOrder(data.rowOrder),
-        advanceRepay4Weeks: data.advanceRepay4Weeks === true
+        // ★ По умолчанию система вычета аванса 25% включена
+        advanceRepay4Weeks: data.advanceRepay4Weeks !== false,
+        carryBonuses: normalizeCarryBonuses(data.carryBonuses),
+        carryBonusesSourceWeek: data.carryBonusesSourceWeek || ''
     };
+}
+
+/** Постоянные надбавки действуют начиная с недели-источника и на следующие */
+function getCarryBonusesForWeek(weekKey) {
+    const source = settings.carryBonusesSourceWeek || '';
+    const week = String(weekKey || '');
+    if (source && week && week < String(source)) return [];
+    return settings.carryBonuses || [];
 }
 
 // ★ Общая настройка: показывать ли в блоке «Как это считается» пункт «Переработка»
@@ -762,8 +776,8 @@ async function saveLayoutsCount() {
 
     try {
         const snap = await getDoc(docRef);
-        const existing = snap.exists() ? snap.data() : {};
-        const existingRetouch = existing.retouch || {};
+        const existingRaw = withCarryBonuses(snap.exists() ? snap.data() : {}, getCarryBonusesForWeek(weekKey)) || {};
+        const existingRetouch = existingRaw.retouch || {};
         // Ставку задаёт админ — сохраняем её, меняем только количество.
         const rate = Number(existingRetouch.rate)
             || Number(currentAdjustments?.retouch?.rate)
@@ -786,11 +800,11 @@ async function saveLayoutsCount() {
         }, { merge: true });
 
         currentAdjustments = normalizeAdjustments({
-            ...existing,
+            ...existingRaw,
             retouch
         });
         currentAdjustmentsRaw = {
-            ...existing,
+            ...existingRaw,
             employeeId: EMPLOYEE_ID,
             employeeName,
             weekKey,
@@ -859,7 +873,8 @@ function renderSysadminBonusRow() {
     updateSysadminBonusPreview();
 }
 
-async function saveSysadminBonus() {    if (!isSysadminRole(settings.role)) return;
+async function saveSysadminBonus() {
+    if (!isSysadminRole(settings.role)) return;
     if (currentPaidRequest) {
         showToast('🔒 Неделя уже оплачена — изменить нельзя');
         renderSysadminBonusRow();
@@ -878,7 +893,7 @@ async function saveSysadminBonus() {    if (!isSysadminRole(settings.role)) retu
 
     try {
         const snap = await getDoc(docRef);
-        const existing = snap.exists() ? snap.data() : {};
+        const existing = withCarryBonuses(snap.exists() ? snap.data() : {}, getCarryBonusesForWeek(weekKey)) || {};
         const existingNorm = normalizeAdjustments(existing);
         const bonuses = existingNorm.bonuses.map(line => ({ ...line }));
         const idx = bonuses.findIndex(isSysadminBonusLine);
@@ -1660,7 +1675,8 @@ function applyWeekBundle(weekKey, dates, bundle) {
     const safe = bundle || {};
     currentWeekKey = weekKey;
     currentWeekDoc = safe.weekDoc || null;
-    currentAdjustmentsRaw = safe.adjustmentsRaw || null;
+    // Постоянные ручные надбавки переносятся на следующую неделю
+    currentAdjustmentsRaw = withCarryBonuses(safe.adjustmentsRaw, getCarryBonusesForWeek(weekKey));
     currentAdjustments = normalizeAdjustments(currentAdjustmentsRaw || {});
     currentPaidRequest = safe.paidRequest || null;
     pendingRequestForWeek = safe.pendingRequest === true;

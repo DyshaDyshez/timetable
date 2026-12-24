@@ -118,6 +118,40 @@ export function getAdjustmentTotals(data = {}) {
     };
 }
 
+/**
+ * Постоянные (переносимые на следующую неделю) ручные надбавки сотрудника.
+ * Не включает надбавку сис-админа и «6% САМОЗАНЯТОСТЬ» — они ведутся отдельно.
+ */
+export function normalizeCarryBonuses(list = []) {
+    return normalizeAdjustments({ bonuses: Array.isArray(list) ? list : [] }).bonuses
+        .filter(line => line.amount > 0 && line.label && !isSysadminBonusLine(line) && !isSelfEmploymentBonus(line))
+        .map(line => ({ id: line.id, label: line.label, amount: line.amount }));
+}
+
+/** Готовит список постоянных надбавок из редактора/итогов за неделю */
+export function toCarryBonuses(data = {}) {
+    const list = Array.isArray(data) ? data : (Array.isArray(data?.bonuses) ? data.bonuses : []);
+    return normalizeCarryBonuses(list);
+}
+
+/** Создаёт новую пустую строку для редактора */
+export function withCarryBonuses(data, carryBonuses = []) {
+    const base = data && typeof data === 'object' ? { ...data } : null;
+    const carry = normalizeCarryBonuses(carryBonuses);
+    if (carry.length === 0) return base;
+
+    const normalized = normalizeAdjustments(base || {});
+    const weeklyBonuses = normalized.bonuses;
+    const manual = weeklyBonuses.filter(line => !isSysadminBonusLine(line) && !isSelfEmploymentBonus(line));
+    if (manual.length > 0) return base;
+
+    const special = weeklyBonuses.filter(line => isSysadminBonusLine(line) || isSelfEmploymentBonus(line));
+    return {
+        ...(base || {}),
+        bonuses: [...carry, ...special]
+    };
+}
+
 /** Создаёт новую пустую строку для редактора */
 export function createAdjustmentLine(label = '') {
     return { id: makeId(), label, amount: 0 };
