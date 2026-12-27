@@ -34,7 +34,7 @@ import {
     getAdvanceRemaining,
     getAdvanceScheduleInfo,
     getScheduledAdvanceDeduction
-} from './modules/advances.js?v=20261223';
+} from './modules/advances.js?v=20261227';
 import { canReportLayouts, getRoleByKey, isSysadminRole } from './modules/roles.js?v=20261223';
 import { buildPayslipImageData } from './modules/payslip.js?v=20261220';
 import { createNotification } from './modules/notifications.js';
@@ -499,6 +499,7 @@ async function loadSettings() {
         updateSettingsInputs();
         viewCache.settings = settings;
         saveViewCache();
+        renderAdvancesBlock();
         return true;
     } catch (e) { console.warn(e); return false; }
 }
@@ -2022,8 +2023,11 @@ async function openSalaryModal() {
         totalAdvances,
         advanceList: fetchedAdvances,
         systemEnabled,
+        scheduledDue: defaultDeduct,
+        earlyRepay: false,
         baseInput,
-        deductAmount: withAdvance.advanceDeduction, // ★ что реально удержится
+        deductAmount: defaultDeduct, // запрошенная сумма к удержанию (25% или досрочно)
+        actualDeduct: withAdvance.advanceDeduction,
         hasDeduction: hasDed,
         dedRatePercent,
         percentDeduction,
@@ -2108,6 +2112,9 @@ async function openSalaryModal() {
 
     const advanceRow = document.getElementById('salaryModalAdvanceRow');
     const deductInput = document.getElementById('salaryDeductInput');
+    const earlyRow = document.getElementById('salaryEarlyRepayRow');
+    const earlyCheck = document.getElementById('salaryEarlyRepayCheck');
+    const scheduleEl = document.getElementById('salaryModalAdvanceSchedule');
     if (totalAdvances > 0) {
         advanceRow.style.display = 'flex';
         document.getElementById('salaryModalAdvance').textContent = systemEnabled
@@ -2122,24 +2129,72 @@ async function openSalaryModal() {
         const labelSpan = deductInput.parentElement?.querySelector('span');
         if (labelSpan) labelSpan.textContent = systemEnabled ? 'Возврат за 4 недели:' : 'Вычесть сейчас:';
 
-        deductInput.oninput = () => {
-            if (systemEnabled) return;
-            let deduct = parseFloat(deductInput.value) || 0;
-            if (deduct > totalAdvances) deduct = totalAdvances;
-            if (deduct < 0) deduct = 0;
-            const result = calculateOrderedPayroll({ ...baseInput, advanceDeduction: deduct });
+        const scheduleLines = fetchedAdvances
+            .filter(adv => getAdvanceRemaining(adv) > 0.004)
+            .map(adv => {
+                const info = getAdvanceScheduleInfo(adv);
+                if (systemEnabled) {
+                    return `<div>Аванс ${Math.round(info.amount).toLocaleString()} ₽: остаток <b>${Math.round(info.remaining).toLocaleString()} ₽</b> · по 25% = <b>${Math.round(info.installment).toLocaleString()} ₽/нед</b> · осталось недель: <b>${info.weeksLeft}</b> · в след. ЗП: <b>${Math.round(info.nextDue).toLocaleString()} ₽</b></div>`;
+                }
+                return `<div>Аванс ${Math.round(info.amount).toLocaleString()} ₽: остаток <b>${Math.round(info.remaining).toLocaleString()} ₽</b> · возврат вручную</div>`;
+            }).join('');
+        const canEarlyRepay = systemEnabled && totalAdvances > defaultDeduct + 0.009;
+        const earlyNote = canEarlyRepay
+            ? `<div style="color:var(--amber2);">Досрочное погашение: можно удержать больше ${Math.round(defaultDeduct).toLocaleString()} ₽ (до ${Math.round(totalAdvances).toLocaleString()} ₽).</div>`
+            : '';
+        if (scheduleEl) scheduleEl.innerHTML = scheduleLines + earlyNote;
+
+        const applyDeductValue = (rawDeduct) => {
+            let requested = Number.isFinite(Number(rawDeduct)) ? Number(rawDeduct) : 0;
+            if (requested > totalAdvances) requested = totalAdvances;
+            if (requested < 0) requested = 0;
+            const result = calculateOrderedPayroll({ ...baseInput, advanceDeduction: requested });
             document.getElementById('salaryModalFinal').textContent = Math.round(result.netValue).toLocaleString();
             const netEl = document.getElementById('salaryModalNet');
             if (netEl && hasDed) netEl.textContent = '−' + result.percentRatePercent + '% → ' + Math.round(result.netValue).toLocaleString() + ' ₽';
             _modalData.netPay = result.netValue;
-            _modalData.deductAmount = result.advanceDeduction;
+            _modalData.deductAmount = requested;
+            _modalData.actualDeduct = result.advanceDeduction;
             _modalData.percentDeduction = result.percentDeduction;
             _modalData.dedRatePercent = result.percentRatePercent;
             _modalData.grossTotal = result.grossTotal;
             _modalData.netBeforeAdvance = calculateOrderedPayroll({ ...baseInput, advanceDeduction: 0 }).netValue;
         };
+
+        if (earlyRow && earlyCheck) {
+            earlyRow.style.display = canEarlyRepay ? 'flex' : 'none';
+            earlyCheck.checked = false;
+            earlyCheck.disabled = !canEarlyRepay;
+            earlyCheck.onchange = () => {
+                const early = earlyCheck.checked;
+                _modalData.earlyRepay = early;
+                if (early) {
+                    deductInput.disabled = false;
+                    deductInput.value = Math.round(totalAdvances * 100) / 100;
+                    deductInput.title = 'Досрочное погашение: можно удержать больше 25% — до полного остатка';
+                    if (labelSpan) labelSpan.textContent = 'Досрочно:';
+                } else {
+                    deductInput.disabled = systemEnabled;
+                    deductInput.value = Math.round(defaultDeduct * 100) / 100;
+                    deductInput.title = systemEnabled
+                        ? `Система возврата аванса за ${ADVANCE_REPAY_WEEKS} недели: удерживается 25% в неделю`
+                        : '';
+                    if (labelSpan) labelSpan.textContent = systemEnabled ? 'Возврат за 4 недели:' : 'Вычесть сейчас:';
+                }
+                applyDeductValue(parseFloat(deductInput.value) || 0);
+            };
+        } else if (earlyRow) {
+            earlyRow.style.display = 'none';
+        }
+
+        deductInput.oninput = () => {
+            if (systemEnabled && !_modalData.earlyRepay) return;
+            applyDeductValue(parseFloat(deductInput.value) || 0);
+        };
     } else {
         advanceRow.style.display = 'none';
+        if (earlyRow) earlyRow.style.display = 'none';
+        if (scheduleEl) scheduleEl.innerHTML = '';
     }
 
     const daysGrid = document.getElementById('salaryModalDaysGrid');
@@ -2171,6 +2226,31 @@ function closeSalaryModal() {
     }, 250);
 }
 
+/** Внутреннее подтверждение в стиле приложения (для досрочного погашения) */
+function confirmEmployeeAction({ title = 'Подтверждение', text = '', confirmLabel = '✅ Подтвердить', cancelLabel = 'Отмена' } = {}) {
+    return new Promise(resolve => {
+        const overlay = document.createElement('div');
+        overlay.className = 'salary-modal-overlay active';
+        overlay.style.zIndex = '10050';
+        overlay.innerHTML = `
+            <div class="salary-modal" style="max-width:380px; padding:22px 18px; text-align:center;">
+                <div style="font-size:1.8rem; margin-bottom:8px;">💳</div>
+                <div style="font-family:var(--display); font-size:1.12rem; color:var(--amber2); margin-bottom:8px;">${escapeHtml(title)}</div>
+                <div style="font-size:.85rem; color:var(--mut); line-height:1.5; margin-bottom:16px;">${text}</div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                    <button type="button" data-yes class="salary-modal-btn confirm" style="min-height:46px;">${escapeHtml(confirmLabel)}</button>
+                    <button type="button" data-no class="salary-modal-btn cancel" style="min-height:46px;">${escapeHtml(cancelLabel)}</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+        const done = (v) => { overlay.remove(); resolve(v); };
+        overlay.querySelector('[data-yes]')?.addEventListener('click', () => done(true));
+        overlay.querySelector('[data-no]')?.addEventListener('click', () => done(false));
+        overlay.addEventListener('click', (e) => { if (e.target === overlay) done(false); });
+    });
+}
+
 async function confirmSalaryRequest() {
     const confirmBtn = document.getElementById('salaryModalConfirm');
     const cancelBtn = document.getElementById('salaryModalCancel');
@@ -2187,6 +2267,24 @@ async function confirmSalaryRequest() {
         hasDeduction: hasDed, netPay, grossTotal, adjustmentTotals,
         dedRatePercent, percentDeduction
     } = _modalData;
+
+    const earlyRepay = _modalData.systemEnabled === true && _modalData.earlyRepay === true;
+    if (earlyRepay) {
+        const scheduled = Number(_modalData.scheduledDue) || 0;
+        const requested = Number(deductAmount) || 0;
+        if (requested <= scheduled + 0.004) {
+            showToast(`❌ Для досрочного погашения сумма должна быть больше ${Math.round(scheduled).toLocaleString()} ₽`);
+            return;
+        }
+        const remainingAfter = Math.max(0, totalAdvances - requested);
+        const ok = await confirmEmployeeAction({
+            title: 'Досрочное погашение аванса?',
+            text: `Вы просите удержать <b>${Math.round(requested).toLocaleString('ru-RU')} ₽</b> вместо обычных 25% (<b>${Math.round(scheduled).toLocaleString('ru-RU')} ₽</b>).<br>Остаток аванса после выплаты: <b>${Math.round(remainingAfter).toLocaleString('ru-RU')} ₽</b>.`,
+            confirmLabel: '✅ Да, удержать',
+            cancelLabel: 'Отмена'
+        });
+        if (!ok) return;
+    }
 
     confirmBtn.disabled = true;
     cancelBtn.disabled = true;
@@ -2218,6 +2316,7 @@ async function confirmSalaryRequest() {
             adjustments: adjustmentTotals,
             advances: totalAdvances,
             advanceRepay4Weeks: _modalData.systemEnabled === true,
+            earlyRepayment: earlyRepay,
             rowOrder: normalizePayrollRowOrder(settings.rowOrder),
             deductAmount: safeDeductAmount, // ★ сумма, которую сотрудник решил удержать (или 25% по системе)
             finalPay: safeNetPay,           // ★ сумма к выплате
@@ -2760,14 +2859,30 @@ function renderAdvancesBlock() {
             ? `Аванс (взят: ${initial.toLocaleString()} ₽) → остаток`
             : `Аванс`;
 
+        const info = getAdvanceScheduleInfo(adv);
+        const systemOn = settings.advanceRepay4Weeks !== false;
+        const totalWeeks = info.weeksTotal || ADVANCE_REPAY_WEEKS;
+        const dots = Array.from({ length: totalWeeks }, (_, i) => {
+            const paid = i < info.weeksPaid;
+            const next = i === info.weeksPaid && info.remaining > 0;
+            const color = paid ? 'var(--teal)' : (next ? 'var(--amber)' : 'rgba(255,255,255,.14)');
+            const title = paid ? 'оплачено' : (next ? 'следующее удержание' : 'ожидает');
+            return `<span title="${title}" style="display:inline-block; width:${paid ? 14 : 10}px; height:6px; border-radius:99px; background:${color};"></span>`;
+        }).join('');
+        const scheduleLine = systemOn
+            ? `По 25%: <b>${Math.round(info.installment).toLocaleString()} ₽/нед</b> · осталось недель: <b>${info.weeksLeft}</b> · в след. ЗП: <b style="color:var(--red);">${Math.round(info.nextDue).toLocaleString()} ₽</b>`
+            : `Возврат вручную: в запросе ЗП можно указать сумму до <b>${Math.round(info.remaining).toLocaleString()} ₽</b>`;
+
         html += `
-            <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: rgba(255,255,255,.03); border-radius: 6px; font-size: .85rem; gap: 8px;">
-                <div style="min-width:0;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; padding: 9px 10px; background: rgba(255,255,255,.03); border-radius: 6px; font-size: .85rem; gap: 8px;">
+                <div style="min-width:0; flex:1;">
                     <div style="font-weight: 600;">${label}</div>
                     <div style="font-size: .7rem; color: var(--mut);">${date} · ${escapeHtml(comment)}</div>
+                    <div style="font-size: .68rem; color: var(--mut); margin-top: 5px; line-height: 1.45;">${scheduleLine}</div>
+                    <div style="display:flex; gap:4px; align-items:center; margin-top:5px;">${dots}</div>
                 </div>
                 <div style="font-weight: bold; color: var(--red); font-family: var(--mono); white-space: nowrap;">
-                    ${remaining.toLocaleString()} ₽
+                    ${Math.round(info.remaining).toLocaleString()} ₽
                 </div>
             </div>
         `;

@@ -61,7 +61,7 @@ import {
     getScheduledAdvanceDeduction,
     getAdvanceScheduleInfo,
     buildAdvanceRepayment
-} from './modules/advances.js?v=20261223';
+} from './modules/advances.js?v=20261227';
 import { EMPLOYEE_ROLES, canReportLayouts, isSysadminRole } from './modules/roles.js?v=20261223';
 import { createNotification } from './modules/notifications.js';
 import { initNotificationCenter } from './modules/notification-center.js?v=20261220e';
@@ -726,6 +726,25 @@ function getWeekAdjustments(employeeId, weekKey) {
     return normalizeAdjustments(withCarryBonuses(rawWeek, carryBonuses) || {});
 }
 
+/** Наглядный график возврата авансов для настроек сотрудника */
+function advanceScheduleHtml(advances = [], systemOn = true) {
+    const list = (Array.isArray(advances) ? advances : []).filter(adv => getAdvanceRemaining(adv) > 0.004);
+    if (list.length === 0) {
+        return `<div style="font-size:.68rem; color:var(--mut); margin-bottom:8px;">Активных авансов нет.</div>`;
+    }
+    const items = list.map(adv => {
+        const info = getAdvanceScheduleInfo(adv);
+        const detail = systemOn
+            ? `По 25%: <b>${Math.round(info.installment).toLocaleString()} ₽/нед</b> · осталось недель: <b>${info.weeksLeft}</b> · в след. ЗП: <b>${Math.round(info.nextDue).toLocaleString()} ₽</b>`
+            : `Возврат вручную · можно удержать до <b>${Math.round(info.remaining).toLocaleString()} ₽</b>`;
+        return `<div style="padding:6px 8px; background:rgba(255,255,255,.03); border:1px solid var(--line); border-radius:7px; margin-bottom:5px; line-height:1.45;">
+            <div style="color:var(--txt); font-weight:600;">Аванс ${Math.round(info.amount).toLocaleString()} ₽ · остаток ${Math.round(info.remaining).toLocaleString()} ₽</div>
+            <div style="color:var(--mut); font-size:.66rem;">${detail}</div>
+        </div>`;
+    }).join('');
+    return `<div style="margin-bottom:10px;">${items}</div>`;
+}
+
 /** Постоянные ручные надбавки: обновляем только если правим не старую (до источника) неделю */
 function getCarryBonusesUpdate(employeeId, weekKey, manualBonuses = []) {
     const saved = allSettings[employeeId] || {};
@@ -1021,6 +1040,43 @@ function getWeekDataForEmployee(employeeId, weekKey, weekDates) {
 // ============================================
 // РЕНДЕР ЗАРПЛАТЫ (с колонкой Статус и −20%)
 // ============================================
+let lastSalaryExport = null;
+
+function escapeCsvCell(value) {
+    const s = String(value ?? '');
+    return /[";\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+window.exportSalaryCsv = function() {
+    if (!lastSalaryExport || !Array.isArray(lastSalaryExport.rows)) {
+        showNotification('⚠️ Нет данных для экспорта', true);
+        return;
+    }
+    const header = ['Сотрудник', 'Дней', 'Часов', 'Переработка (ч)', 'Начислено, ₽', 'Аванс (остаток), ₽', 'К выплате, ₽', 'Статус'];
+    const lines = [header.map(escapeCsvCell).join(';')];
+    for (const r of lastSalaryExport.rows) {
+        lines.push([
+            r.name, r.days, r.hours, r.ot, r.gross, r.advance, r.net, r.status
+        ].map(escapeCsvCell).join(';'));
+    }
+    try {
+        const csv = '\uFEFF' + lines.join('\r\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `salary_${lastSalaryExport.weekKey}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showNotification('✅ CSV скачан');
+    } catch (e) {
+        console.error('Ошибка экспорта CSV:', e);
+        showNotification('❌ Не удалось скачать CSV', true);
+    }
+};
+
 function renderSalary() {
     const wrap = document.getElementById('salaryTableWrap');
     const label = document.getElementById('salaryWeekLabel');
@@ -1030,6 +1086,7 @@ function renderSalary() {
     if (label) label.textContent = `${formatDateShort(start)} – ${formatDateShort(end)} (${weekKey})`;
 
     const rows = [];
+    const exportRows = [];
     let totalPay = 0, totalCount = 0, totalNet = 0, totalDeduction = 0, totalAdvSum = 0;
 
     for (const emp of allEmployees) {
@@ -1181,10 +1238,26 @@ function renderSalary() {
            </span>`;
 
         let statusBadge = '<span style="color:var(--mut); font-size:.8rem;">—</span>';
+        let statusText = '';
         if (hasRequest) {
-            if (isPaid) statusBadge = `<span style="background:rgba(62,207,168,.15); color:var(--teal); padding:4px 10px; border-radius:99px; font-size:.75rem; font-weight:bold;">✅ Оплачено</span>`;
-            else statusBadge = `<span style="background:rgba(255,181,46,.15); color:var(--amber2); padding:4px 10px; border-radius:99px; font-size:.75rem; font-weight:bold;">⏳ Ожидает</span>`;
+            if (isPaid) {
+                statusText = 'Оплачено';
+                statusBadge = `<span style="background:rgba(62,207,168,.15); color:var(--teal); padding:4px 10px; border-radius:99px; font-size:.75rem; font-weight:bold;">✅ Оплачено</span>`;
+            } else {
+                statusText = 'Ожидает';
+                statusBadge = `<span style="background:rgba(255,181,46,.15); color:var(--amber2); padding:4px 10px; border-radius:99px; font-size:.75rem; font-weight:bold;">⏳ Ожидает</span>`;
+            }
         }
+        exportRows.push({
+            name: emp.name || 'Без имени',
+            days: stats.days || 0,
+            hours: Number(stats.totalHours || 0).toFixed(1).replace('.', ','),
+            ot: stats.ot > 0 ? Number(stats.ot).toFixed(1).replace('.', ',') : '0',
+            gross: Math.round(grossTotal),
+            advance: Math.round(activeAdv || 0),
+            net: Math.round(displayNet),
+            status: statusText
+        });
 
         let actionButtons = '';
         // ★ Новая кнопка "Глазик" для перехода на страницу сотрудника
@@ -1252,6 +1325,37 @@ function renderSalary() {
         }
     
  
+    // ★ Сводка сверху — сразу видно итоги недели
+    const summaryEl = document.getElementById('salarySummary');
+    if (summaryEl) {
+        summaryEl.innerHTML = `
+            <div class="salary-summary-card amber">
+                <div class="ss-label">Начислено (остаток)</div>
+                <div class="ss-value" style="color:var(--amber);">${Math.round(totalRemainingGross).toLocaleString()} ₽</div>
+                <div class="ss-sub">${totalCount} сотр. с данными за неделю</div>
+            </div>
+            <div class="salary-summary-card teal">
+                <div class="ss-label">К выплате (остаток)</div>
+                <div class="ss-value" style="color:var(--teal);">${Math.round(totalRemaining).toLocaleString()} ₽</div>
+                <div class="ss-sub">после вычетов и авансов</div>
+            </div>
+            <div class="salary-summary-card red">
+                <div class="ss-label">Остатки авансов</div>
+                <div class="ss-value" style="color:var(--red);">${Math.round(totalAdvSum).toLocaleString()} ₽</div>
+                <div class="ss-sub">у всех сотрудников</div>
+            </div>
+            <div class="salary-summary-card">
+                <div class="ss-label">Выплачено за неделю</div>
+                <div class="ss-value" style="color:var(--txt);">${Math.round(totalPaid).toLocaleString()} ₽</div>
+                <div class="ss-sub">подтверждённые выплаты</div>
+            </div>
+        `;
+    }
+    lastSalaryExport = {
+        weekKey,
+        rows: exportRows
+    };
+
     // ★ Итоги: полная ЗП (остаток) + ЗП к выплате (остаток)
     tableHTML += `<tr style="border-top:2px solid var(--amber);">
         <td><b style="color:var(--amber);">📊 ИТОГО</b></td>
@@ -1785,6 +1889,7 @@ window.openAsEmployee = function(employeeId) {
 document.getElementById('salaryWeekPrev')?.addEventListener('click', () => { currentSalaryWeek--; renderSalary(); });
 document.getElementById('salaryWeekNext')?.addEventListener('click', () => { currentSalaryWeek++; renderSalary(); });
 document.getElementById('refreshSalaryBtn')?.addEventListener('click', renderSalary);
+document.getElementById('exportSalaryCsvBtn')?.addEventListener('click', () => window.exportSalaryCsv());
 
 document.getElementById('attWeekPrev')?.addEventListener('click', () => { currentAttWeek--; renderAttendance(); });
 document.getElementById('attWeekNext')?.addEventListener('click', () => { currentAttWeek++; renderAttendance(); });
@@ -2219,6 +2324,9 @@ window.showEmployeeSettings = function(employeeId) {
         <div style="border-top:1px solid var(--line); margin-top:14px; padding-top:14px;">
             <div style="font-size:.78rem; color:var(--mut); font-weight:700; margin-bottom:8px; text-transform:uppercase; letter-spacing:.05em;">
                 🏦 Возврат аванса
+            </div>
+            <div style="margin-bottom:8px;">
+                ${advanceScheduleHtml(allAdvances[employeeId]?.list || [], settings.advanceRepay4Weeks)}
             </div>
             <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:.85rem;">
                 <input type="checkbox" id="set_advanceRepay4Weeks" ${settings.advanceRepay4Weeks ? 'checked' : ''}
@@ -3787,7 +3895,10 @@ window.showAdvanceDetails = function(requestId) {
                 employeeId: request.employeeId,
                 type: 'advance_approved',
                 title: 'Аванс выдан',
-                body: `${Number(request.amount).toLocaleString('ru-RU')} ₽ зачислено в счёт аванса.`,
+                body: `${Number(request.amount).toLocaleString('ru-RU')} ₽ зачислено в счёт аванса.` +
+                    (getEmployeeSettings(request.employeeId).advanceRepay4Weeks !== false
+                        ? ` Возврат: по 25% (${Math.round((Number(request.amount) || 0) / ADVANCE_REPAY_WEEKS).toLocaleString('ru-RU')} ₽) в неделю за ${ADVANCE_REPAY_WEEKS} зарплаты.`
+                        : ' Возврат — вручную: сумму удержания укажете в запросе ЗП.'),
                 url: 'employee-view.html'
             });
 
@@ -3900,9 +4011,13 @@ function showRequestDetailsImpl(requestId) {
     );
     const scheduledAdvance = getScheduledAdvanceDeduction(advanceList).totalDue;
     const systemEnabledInitial = settings.advanceRepay4Weeks === true;
+    // Досрочное погашение: сотрудник попросил удержать больше плановых 25%
+    const earlyRequested = request.earlyRepayment === true && requestedDeduct > scheduledAdvance + 0.004;
     const initialDeduct = activeAdv <= 0
         ? 0
-        : Math.min(systemEnabledInitial ? scheduledAdvance : requestedDeduct, activeAdv);
+        : Math.min(systemEnabledInitial
+            ? (earlyRequested ? requestedDeduct : scheduledAdvance)
+            : requestedDeduct, activeAdv);
     const payroll = calculatePayroll({
         employeeId: request.employeeId,
         settings,
@@ -4076,8 +4191,9 @@ function showRequestDetailsImpl(requestId) {
         const settingsDraft = readPayrollSettingsDraft();
         let advDeduct = 0;
         if (activeAdv > 0) {
+            const scheduledDue = getScheduledAdvanceDeduction(advanceList).totalDue;
             advDeduct = settingsDraft.advanceRepay4Weeks
-                ? getScheduledAdvanceDeduction(advanceList).totalDue
+                ? (earlyRequested ? Math.max(requestedDeduct, scheduledDue) : scheduledDue)
                 : requestedDeduct;
             advDeduct = Math.min(Math.max(0, advDeduct), activeAdv);
         }
@@ -4115,7 +4231,11 @@ function showRequestDetailsImpl(requestId) {
             const lines = infos.map(i =>
                 `аванс ${Math.round(i.amount).toLocaleString()} ₽: ${Math.round(i.nextDue).toLocaleString()} ₽ сейчас (по 25% = ${Math.round(i.installment).toLocaleString()} ₽/нед, осталось недель: ${i.weeksLeft})`
             );
-            hintEl.innerHTML = `Система возврата за ${ADVANCE_REPAY_WEEKS} недели: удерживается 25% суммы аванса в неделю.` +
+            const earlyPrefix = earlyRequested
+                ? `💳 <b>Досрочное погашение по просьбе сотрудника:</b> ${Math.round(requestedDeduct).toLocaleString()} ₽ (обычно 25% = ${Math.round(getScheduledAdvanceDeduction(advanceList).totalDue).toLocaleString()} ₽).<br>`
+                : '';
+            hintEl.innerHTML = earlyPrefix +
+                `Система возврата за ${ADVANCE_REPAY_WEEKS} недели: удерживается 25% суммы аванса в неделю.` +
                 (lines.length ? `<br>${lines.map(escapeHtml).join('<br>')}` : '') +
                 `<br>К удержанию сейчас: <b style="color:var(--red);">${Math.round(draft.ordered.advanceDeduction).toLocaleString()} ₽</b> · останется: <b>${Math.round(Math.max(0, activeAdv - draft.ordered.advanceDeduction)).toLocaleString()} ₽</b>`;
         } else {
@@ -4377,6 +4497,7 @@ function showRequestDetailsImpl(requestId) {
                     },
                     rowOrder: settingsDraft.rowOrder,
                     advanceRepay4Weeks: settingsDraft.advanceRepay4Weeks,
+                    earlyRepayment: earlyRequested,
                     advanceAllocations: repayment.allocations
                 });
                 await logAction('salary_paid', { 
@@ -4397,7 +4518,7 @@ function showRequestDetailsImpl(requestId) {
                     url: 'employee-view.html'
                 });
                 
-                // ★ Списание аванса по графику (система 4 недель) или по сумме сотрудника
+                // ★ Списание аванса по графику (система 4 недель), досрочно или по сумме сотрудника
                 for (const upd of repayment.updates) {
                     await updateDoc(doc(db, 'salaryAdvances', upd.id), {
                         remainingAmount: upd.remainingAmount,
@@ -4406,6 +4527,53 @@ function showRequestDetailsImpl(requestId) {
                         repaymentWeeksPaid: upd.repaymentWeeksPaid,
                         repaymentWeeksTotal: ADVANCE_REPAY_WEEKS
                     });
+                }
+
+                // ★ Уведомления сотруднику по возврату аванса
+                try {
+                    const startedOpen = repayment.allocations.filter(a =>
+                        a.amount > 0 && a.weeksPaidBefore === 0 && a.weeksPaidAfter >= 1 && a.remainingAfter > 0);
+                    if (startedOpen.length > 0) {
+                        const withheld = startedOpen.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
+                        const remainingAfter = startedOpen.reduce((sum, a) => sum + (Number(a.remainingAfter) || 0), 0);
+                        const weeksPaidAfter = Math.max(...startedOpen.map(a => a.weeksPaidAfter || 0));
+                        const weeksLeft = Math.max(1, ADVANCE_REPAY_WEEKS - weeksPaidAfter);
+                        createNotification({
+                            audience: 'employee',
+                            employeeId: request.employeeId,
+                            type: 'advance_repayment_started',
+                            title: 'Начался возврат аванса',
+                            body: `Из зарплаты удержано ${Math.round(withheld).toLocaleString('ru-RU')} ₽. Остаток аванса: ${Math.round(remainingAfter).toLocaleString('ru-RU')} ₽. Возврат по 25% в неделю — осталось ${weeksLeft} нед.`,
+                            url: 'employee-view.html'
+                        });
+                    }
+
+                    const lastBefore = repayment.allocations.filter(a =>
+                        a.amount > 0 && a.remainingAfter > 0 && a.weeksPaidAfter >= ADVANCE_REPAY_WEEKS - 1);
+                    if (lastBefore.length > 0) {
+                        const lastRemaining = lastBefore.reduce((sum, a) => sum + (Number(a.remainingAfter) || 0), 0);
+                        createNotification({
+                            audience: 'employee',
+                            employeeId: request.employeeId,
+                            type: 'advance_repayment_last',
+                            title: 'Следующая выплата — последняя для возврата аванса',
+                            body: `Осталось погасить ${Math.round(lastRemaining).toLocaleString('ru-RU')} ₽. На следующей зарплате эта сумма будет удержана полностью.`,
+                            url: 'employee-view.html'
+                        });
+                    }
+
+                    if (earlyRequested && remainingAdv <= 0.009) {
+                        createNotification({
+                            audience: 'employee',
+                            employeeId: request.employeeId,
+                            type: 'advance_repaid',
+                            title: 'Аванс полностью погашен',
+                            body: `Досрочное погашение: удержано ${Math.round(actualDeduct).toLocaleString('ru-RU')} ₽. Задолженность по авансу закрыта.`,
+                            url: 'employee-view.html'
+                        });
+                    }
+                } catch (notifyErr) {
+                    console.warn('Не удалось создать уведомление по авансу:', notifyErr);
                 }
 
                 modal.classList.remove('active');

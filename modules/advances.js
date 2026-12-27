@@ -115,26 +115,63 @@ export function buildAdvanceRepayment(advances = [], actualDeduct = 0, { schedul
     const allocations = [];
     const updates = [];
 
-    for (const adv of list) {
-        if (left <= 0.004) break;
-        const remainingBefore = getAdvanceRemaining(adv);
-        if (remainingBefore <= 0) continue;
-        const due = scheduled ? getAdvanceScheduledDue(adv) : remainingBefore;
-        if (due <= 0) continue;
-        const pay = roundAdvanceMoney(Math.min(remainingBefore, due, left));
-        if (pay <= 0) continue;
+    const entries = list
+        .map(adv => {
+            const remainingBefore = getAdvanceRemaining(adv);
+            return {
+                adv,
+                remainingBefore,
+                weeksPaidBefore: getAdvanceWeeksPaid(adv),
+                due: remainingBefore > 0
+                    ? (scheduled ? getAdvanceScheduledDue(adv) : remainingBefore)
+                    : 0,
+                paid: 0
+            };
+        })
+        .filter(entry => entry.remainingBefore > 0);
 
-        const weeksPaidBefore = getAdvanceWeeksPaid(adv);
-        const remainingAfter = roundAdvanceMoney(Math.max(0, remainingBefore - pay));
+    if (scheduled) {
+        // 1) Плановые 25% по каждому авансу
+        for (const entry of entries) {
+            if (left <= 0.004) break;
+            if (entry.due <= 0) continue;
+            const pay = roundAdvanceMoney(Math.min(entry.remainingBefore, entry.due, left));
+            if (pay <= 0) continue;
+            entry.paid = roundAdvanceMoney(entry.paid + pay);
+            left = roundAdvanceMoney(Math.max(0, left - pay));
+        }
+        // 2) Досрочное погашение: если удержано больше плановых 25%,
+        //    остаток сверх графика гасит текущие авансы по порядку
+        for (const entry of entries) {
+            if (left <= 0.004) break;
+            const remaining = roundAdvanceMoney(Math.max(0, entry.remainingBefore - entry.paid));
+            if (remaining <= 0.004) continue;
+            const pay = roundAdvanceMoney(Math.min(remaining, left));
+            if (pay <= 0) continue;
+            entry.paid = roundAdvanceMoney(entry.paid + pay);
+            left = roundAdvanceMoney(Math.max(0, left - pay));
+        }
+    } else {
+        for (const entry of entries) {
+            if (left <= 0.004) break;
+            const pay = roundAdvanceMoney(Math.min(entry.remainingBefore, left));
+            if (pay <= 0) continue;
+            entry.paid = roundAdvanceMoney(pay);
+            left = roundAdvanceMoney(Math.max(0, left - pay));
+        }
+    }
+
+    for (const entry of entries) {
+        if (entry.paid <= 0.004) continue;
+        const { adv, remainingBefore, weeksPaidBefore, paid } = entry;
+        const remainingAfter = roundAdvanceMoney(Math.max(0, remainingBefore - paid));
         const repaid = remainingAfter <= 0.009;
         const weeksPaidAfter = scheduled
             ? Math.min(ADVANCE_REPAY_WEEKS, weeksPaidBefore + 1)
             : weeksPaidBefore;
-
-        left = roundAdvanceMoney(Math.max(0, left - pay));
         allocations.push({
             id: adv.id,
-            amount: pay,
+            amount: paid,
             remainingBefore,
             remainingAfter: repaid ? 0 : remainingAfter,
             weeksPaidBefore,

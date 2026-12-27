@@ -298,7 +298,7 @@
                     </button>
                 </div>
                 <div class="action-error" id="actionError" role="alert"></div>
-                <button class="close-btn" id="closeBtn">✕ Закрыть сейчас</button>
+                <button class="close-btn show" id="closeBtn" style="border-color:rgba(62,207,168,.5);color:var(--teal);">← На страницу сотрудника</button>
                 <button class="close-btn show" id="checkinLogout" style="border-color:rgba(229,72,77,.5);color:#ff9a9e;">⎋ Выйти из аккаунта</button>
                 <div class="debug-info" id="debugInfo"></div>
             </div>
@@ -386,6 +386,30 @@
             pinInput.focus();
         }
 
+        function ensureEmployeeSession(employeeId, name, pinValue = '') {
+            try {
+                const raw = localStorage.getItem('employeeSession');
+                let session = raw ? JSON.parse(raw) : null;
+                if (!session || session.id !== employeeId) {
+                    session = { id: employeeId, name: name || 'Сотрудник', pin: pinValue || '', ts: Date.now() };
+                } else {
+                    session.name = name || session.name || 'Сотрудник';
+                    if (pinValue) session.pin = pinValue;
+                    session.ts = session.ts || Date.now();
+                }
+                localStorage.setItem('employeeSession', JSON.stringify(session));
+                localStorage.setItem('selectedEmployeeId', employeeId);
+            } catch (e) { console.warn('Не удалось сохранить сессию сотрудника:', e); }
+        }
+
+        function goToEmployeePage() {
+            try {
+                window.location.replace('employee-view.html');
+            } catch (e) {
+                window.location.href = 'employee-view.html';
+            }
+        }
+
         async function tryAuthorize(employeeId) {
             try {
                 const docRef = doc(db, 'salaryEmployees', employeeId);
@@ -401,6 +425,7 @@
                     }
                     currentEmployeeId = employeeId;
                     currentEmployeeName = data.name || 'Сотрудник';
+                    ensureEmployeeSession(employeeId, currentEmployeeName);
                     enterMainMode(employeeId);
                     return true;
                 } else {
@@ -505,33 +530,18 @@
             // 1. Рисуем финальный экран поверх всего
             const finalEl = document.createElement('div');
             finalEl.className = 'final-screen ' + (isIn ? 'good' : 'bad');
+            finalEl.style.cursor = 'pointer';
             finalEl.innerHTML = `
                 <div class="big-icon">${icon}</div>
                 <div class="final-text">${text}</div>
                 <div class="final-time">${timeStr}</div>
-                <div class="final-hint">Можно закрыть страницу</div>
+                <div class="final-hint">Возвращаемся на страницу сотрудника…</div>
             `;
+            finalEl.addEventListener('click', goToEmployeePage);
             document.body.appendChild(finalEl);
 
-            // 2. Через 1 секунду пробуем все способы закрытия/очистки
-            setTimeout(() => {
-                // Способ 1: window.close() — для WebView/открытых через window.open
-                try { window.close(); } catch (e) {}
-
-                // Способ 2: редирект на about:blank
-                setTimeout(() => {
-                    try { window.location.replace('about:blank'); } catch (e) {}
-
-                    // Способ 3: полностью очищаем DOM (100% работает везде)
-                    setTimeout(() => {
-                        try {
-                            document.documentElement.innerHTML = '';
-                            document.body.innerHTML = '';
-                            document.body.style.background = '#000';
-                        } catch (e) {}
-                    }, 300);
-                }, 300);
-            }, 500);
+            // 2. Через секунду возвращаем на страницу сотрудника (никаких about:blank)
+            setTimeout(goToEmployeePage, 900);
         }
 
         // ============================================
@@ -591,7 +601,7 @@
             subText.textContent = '';
             historyList.innerHTML = '';
             debugInfo.textContent = '⏳ Проверка...';
-            closeBtn.classList.remove('show');
+            closeBtn.classList.add('show');
 
             try {
                 const today = new Date();
@@ -692,7 +702,7 @@
                 const label = type === 'in' ? '✅ Пришёл' : '🚪 Ушёл';
 
                 setStatus(type, label, timeStr);
-                subText.innerHTML = `✅ Отметка сохранена.<br><small style="opacity:.7;">Страница закроется через 1 сек...</small>`;
+                subText.innerHTML = `✅ Отметка сохранена.<br><small style="opacity:.7;">Возвращаемся на страницу сотрудника...</small>`;
 
                 const updatedLogs = [...currentLogs, { type, timestamp }];
                 currentLogs = updatedLogs;
@@ -745,6 +755,7 @@
 
                 currentEmployeeId = employee.id;
                 currentEmployeeName = employee.name || 'Сотрудник';
+                ensureEmployeeSession(employee.id, currentEmployeeName, pin);
                 enterMainMode(employee.id);
             } catch (error) {
                 pinError.textContent = '❌ Ошибка: ' + error.message;
@@ -783,17 +794,8 @@
             location.replace('mobile.html?role=employee');
         });
 
-        // Кнопка «Закрыть сейчас» — если нужно закрыть вручную (для отладки)
-        closeBtn.addEventListener('click', () => {
-            try { window.close(); } catch (e) {}
-            setTimeout(() => {
-                try { window.location.replace('about:blank'); } catch (e) {}
-                setTimeout(() => {
-                    document.documentElement.innerHTML = '';
-                    document.body.style.background = '#000';
-                }, 500);
-            }, 500);
-        });
+        // Кнопка «На страницу сотрудника» — без about:blank и без закрытия вкладки
+        closeBtn.addEventListener('click', goToEmployeePage);
 
         console.log('✅ Страница отметок загружена');
     </script>
