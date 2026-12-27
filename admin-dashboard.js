@@ -1305,6 +1305,8 @@ function renderSalary() {
         let totalPaid = 0;
         let totalRemaining = 0;
         let totalRemainingGross = 0; // ★ остаток по полной ЗП (без вычета 20%)
+        let totalPaidCount = 0;
+        let totalPendingCount = 0;
         for (const row of rows) {
             if (row.noData) continue;
             const isPaid = row.hasRequest && row.requestData?.status === 'paid';
@@ -1313,12 +1315,14 @@ function renderSalary() {
             const grossForRow = row.grossTotal || row.stats?.total || 0;
             
             if (isPaid) {
+                totalPaidCount++;
                 // ★ историческая сумма из запроса — не пересчитывается при новых авансах
                 totalPaid += Number(row.requestData?.paidAmount)
                           || Number(row.requestData?.netPay)
                           || Number(row.requestData?.finalPay)
                           || 0;
             } else {
+                if (row.hasRequest) totalPendingCount++;
                 totalRemaining += row.netValue || 0;       // остаток "на руки" (после вычетов и авансов)
                 totalRemainingGross += grossForRow;        // ★ остаток по полной ЗП
             }
@@ -1356,26 +1360,15 @@ function renderSalary() {
         rows: exportRows
     };
 
-    // ★ Итоги: полная ЗП (остаток) + ЗП к выплате (остаток)
+    // ★ Компактная строка под таблицей — суммы уже показаны в карточках сверху,
+    // здесь только счётчики, чтобы не дублировать итоги
     tableHTML += `<tr style="border-top:2px solid var(--amber);">
         <td><b style="color:var(--amber);">📊 ИТОГО</b></td>
-        <td colspan="3" style="text-align:center;font-size:.8rem;color:var(--mut);">${totalCount} сотрудников</td>
-        <td style="text-align:right;white-space:nowrap;">
-            <div style="font-weight:700;color:var(--amber);font-size:1rem;">
-                ${Math.round(totalRemainingGross).toLocaleString()} ₽
-            </div>
-            <div style="font-size:.62rem;color:var(--mut);font-weight:400;margin-top:2px;">Начислено (остаток)</div>
-        </td>
-        <td style="text-align:center;font-weight:700;color:var(--red);font-size:1.1rem;white-space:nowrap;">${totalAdvSum.toLocaleString()} ₽</td>
-        <td style="text-align:right;white-space:nowrap;">
-            <div style="font-weight:700;color:var(--teal);font-size:1rem;">
-                ${Math.round(totalRemaining).toLocaleString()} ₽
-            </div>
-            <div style="font-size:.62rem;color:var(--teal);font-weight:400;margin-top:2px;">К выплате (остаток)</div>
-        </td>
-        <td colspan="2" style="text-align:center;font-size:.7rem;color:var(--mut);white-space:nowrap;line-height:1.6;">
-            ✅ Оплачено: <b style="color:var(--teal);">${Math.round(totalPaid).toLocaleString()} ₽</b><br>
-            ⏳ Осталось: <b style="color:var(--amber);">${Math.round(totalRemaining).toLocaleString()} ₽</b>
+        <td colspan="8" style="text-align:center;font-size:.76rem;color:var(--mut);line-height:1.5;padding:8px 10px;">
+            <b style="color:var(--txt);">${totalCount}</b> сотр. с данными
+            &nbsp;·&nbsp; <span style="color:var(--teal);">✅ Оплачено: <b>${totalPaidCount}</b></span>
+            &nbsp;·&nbsp; <span style="color:var(--amber);">⏳ Ожидают: <b>${totalPendingCount}</b></span>
+            <div style="font-size:.64rem;margin-top:2px;">Суммы за неделю — в карточках над таблицей</div>
         </td>
     </tr></tbody></table>`;
 
