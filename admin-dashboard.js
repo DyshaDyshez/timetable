@@ -1679,14 +1679,16 @@ function renderSchedule() {
 
     let todayWorkCount = 0;
     let todayTotal = allEmployees.length;
+    const todayDayIndex = (() => {
+        const d = new Date(todayStr + 'T00:00:00Z');
+        return d.getUTCDay() === 0 ? 6 : d.getUTCDay() - 1;
+    })();
     for (const emp of allEmployees) {
         const scheduleKey = emp.id + '_' + todayWeekKey;
         const schedule = allSchedules[scheduleKey];
-        const todayDayIndex = (() => {
-            const d = new Date(todayStr + 'T00:00:00Z');
-            return d.getUTCDay() === 0 ? 6 : d.getUTCDay() - 1;
-        })();
-        if (schedule && schedule.days && schedule.days[todayDayIndex] === 'work') {
+        const todayLogs = allAttendance[emp.id + '_' + todayStr] || [];
+        const hasArrivalToday = todayLogs.some(log => log.type === 'in');
+        if ((schedule && schedule.days && schedule.days[todayDayIndex] === 'work') || hasArrivalToday) {
             todayWorkCount++;
         }
     }
@@ -1725,11 +1727,17 @@ function renderSchedule() {
 
             let status = 'empty';
             let editable = false;
+            const attKey = emp.id + '_' + dateStr;
+            const attLogs = allAttendance[attKey] || [];
+            const firstArrival = attLogs
+                .filter(log => log.type === 'in')
+                .sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')))[0] || null;
+            const hasArrival = !!firstArrival;
 
             if (isPast) {
-                const attKey = emp.id + '_' + dateStr;
-                const attLogs = allAttendance[attKey] || [];
-                const hasAtt = attLogs.length > 0;
+                // В прошлом смена считается отработанной, если есть отметка о приходе
+                // (или любая отметка — для совместимости со старыми данными)
+                const hasAtt = hasArrival || attLogs.length > 0;
                 status = hasAtt ? 'past-work' : 'past-off';
                 editable = false;
             } else {
@@ -1738,6 +1746,11 @@ function renderSchedule() {
                 if (schedule && schedule.days && schedule.days[dayIndex]) {
                     status = schedule.days[dayIndex];
                 }
+                // ★ Реальное время: как только появилась отметка о приходе,
+                // смена сразу становится зелёной (даже если в графике пусто/выходной)
+                if (isTodayDay && hasArrival) {
+                    status = 'work';
+                }
                 editable = true;
             }
 
@@ -1745,9 +1758,12 @@ function renderSchedule() {
             if (status === 'work' || status === 'past-work') symbol = '🟢';
             else if (status === 'off' || status === 'past-off') symbol = '🔴';
 
-            const cls = `${status} ${editable ? 'editable' : 'locked'}`;
+            const cls = `${status} ${editable ? 'editable' : 'locked'}${isTodayDay && hasArrival ? ' arrived-today' : ''}`;
             const onclick = editable
                 ? `onclick="window.openAdminDayPicker(event, this)"`
+                : '';
+            const arrivalTitle = isTodayDay && hasArrival && firstArrival?.timestamp
+                ? ` title="Приход отмечен в ${formatTime(new Date(firstArrival.timestamp))}"`
                 : '';
 
             html += `<td>
@@ -1757,6 +1773,7 @@ function renderSchedule() {
                      data-day="${dayIndex}"
                      data-week="${weekKey}"
                      data-editable="${editable}"
+                     ${arrivalTitle}
                      ${onclick}>
                     ${symbol}
                 </div>
