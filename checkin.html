@@ -322,13 +322,18 @@
         import { firebaseConfig } from './config.js';
         import { initializeApp } from "./vendor/firebase/firebase-app.js";
         import { 
-            getFirestore, 
+            initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
             collection, addDoc, query, where, getDocs, 
             doc, getDoc 
         } from "./vendor/firebase/firebase-firestore.js";
 
         const app = initializeApp(firebaseConfig);
-        const db = getFirestore(app);
+        // Локальный кэш ускоряет повторное открытие страницы отметки и помогает при плохой сети
+        const db = initializeFirestore(app, {
+            localCache: persistentLocalCache({
+                tabManager: persistentMultipleTabManager()
+            })
+        });
 
         const pinMode = document.getElementById('pinMode');
         const mainMode = document.getElementById('mainMode');
@@ -359,6 +364,7 @@
         let currentEmployeeName = '';
         let currentLogs = [];
         let pendingRepeatType = null; // 'in' | 'out' — тип повторной отметки, ждущей подтверждения
+        let attendanceInFlight = false;
 
         // ★ Cooldown отметок: повторная отметка для сотрудника в течение
         // 60 секунд после предыдущей игнорируется (защита от дублей/спама).
@@ -372,17 +378,45 @@
             return (Date.now() - last) < ATTENDANCE_COOLDOWN_MS;
         }
 
-        const savedId = (() => {
+        function withTimeout(promise, ms, label = 'Превышено время ожидания') {
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error(label)), ms);
+                Promise.resolve(promise).then(
+                    (value) => { clearTimeout(timer); resolve(value); },
+                    (error) => { clearTimeout(timer); reject(error); }
+                );
+            });
+        }
+
+        function readCachedTodayLogs(employeeId, dateStr) {
             try {
-                const s = JSON.parse(localStorage.getItem('employeeSession') || 'null');
-                if (s?.id) return s.id;
-            } catch {}
-            return localStorage.getItem('selectedEmployeeId');
-        })();
+                const raw = localStorage.getItem(`checkinLogs:${employeeId}:${dateStr}`);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (e) { return []; }
+        }
+
+        function saveCachedTodayLogs(employeeId, dateStr, logs) {
+            try {
+                localStorage.setItem(`checkinLogs:${employeeId}:${dateStr}`, JSON.stringify(logs || []));
+            } catch (e) { /* не критично */ }
+        }
+
+        let savedSession = null;
+        try { savedSession = JSON.parse(localStorage.getItem('employeeSession') || 'null'); } catch (e) {}
+        const savedId = savedSession?.id || localStorage.getItem('selectedEmployeeId');
+
+        // ★ Сразу показываем экран отметки из кэша сессии, не дожидаясь сети.
+        // Проверка сотрудника в Firestore идёт параллельно в фоне.
         if (savedId) {
-            tryAuthorize(savedId);
+            currentEmployeeId = savedId;
+            currentEmployeeName = savedSession?.name || 'Сотрудник';
+            showMainShell(savedId, currentEmployeeName);
+            loadTodayAttendance(savedId);
+            verifyEmployee(savedId);
         } else {
             pinMode.style.display = 'block';
+            mainMode.style.display = 'none';
             pinInput.focus();
         }
 
@@ -410,59 +444,71 @@
             }
         }
 
-        async function tryAuthorize(employeeId) {
+        function resetToPinMode() {
+            currentEmployeeId = null;
+            currentEmployeeName = '';
+            try {
+                localStorage.removeItem('employeeSession');
+                localStorage.removeItem('selectedEmployeeId');
+            } catch (e) {}
+            mainMode.style.display = 'none';
+            pinMode.style.display = 'block';
+            pinInput.focus();
+        }
+
+        async function verifyEmployee(employeeId) {
             try {
                 const docRef = doc(db, 'salaryEmployees', employeeId);
-                const docSnap = await getDoc(docRef);
-                if (docSnap.exists()) {
-                    const data = docSnap.data();
-                    if (data.approved === false) {
-                        localStorage.removeItem('employeeSession');
-                        localStorage.removeItem('selectedEmployeeId');
-                        pinMode.style.display = 'block';
-                        pinInput.focus();
-                        return false;
-                    }
-                    currentEmployeeId = employeeId;
-                    currentEmployeeName = data.name || 'Сотрудник';
-                    ensureEmployeeSession(employeeId, currentEmployeeName);
-                    enterMainMode(employeeId);
-                    return true;
-                } else {
-                    localStorage.removeItem('selectedEmployeeId');
-                    pinMode.style.display = 'block';
-                    pinInput.focus();
+                const docSnap = await withTimeout(getDoc(docRef), 8000, 'Сервер не ответил');
+                if (!docSnap.exists()) {
+                    if (currentEmployeeId === employeeId) resetToPinMode();
                     return false;
                 }
+                const data = docSnap.data();
+                if (data.approved === false) {
+                    if (currentEmployeeId === employeeId) resetToPinMode();
+                    return false;
+                }
+                const name = data.name || currentEmployeeName || 'Сотрудник';
+                currentEmployeeName = name;
+                if (currentEmployeeId === employeeId) {
+                    employeeNameEl.textContent = name;
+                    ensureEmployeeSession(employeeId, name);
+                }
+                return true;
             } catch (error) {
-                console.error('Ошибка проверки ID:', error);
-                pinMode.style.display = 'block';
-                pinInput.focus();
+                // При плохой сети не выкидываем сотрудника из сессии: страница уже работает из кэша
+                console.warn('Не удалось проверить сотрудника (офлайн?):', error);
                 return false;
             }
         }
 
-        async function findEmployeeByPin(pin) {
-            try {
-                const q = query(collection(db, 'salaryEmployees'), where('pin', '==', pin));
-                const snapshot = await getDocs(q);
-                if (snapshot.empty) return null;
-                const doc = snapshot.docs[0];
-                const data = doc.data();
-                if (data.approved === false) return null;
-                return { id: doc.id, ...data };
-            } catch (error) {
-                console.error('Ошибка поиска по PIN:', error);
-                return null;
-            }
-        }
-
-        function enterMainMode(employeeId) {
+        function showMainShell(employeeId, name) {
             localStorage.setItem('selectedEmployeeId', employeeId);
             pinMode.style.display = 'none';
             mainMode.style.display = 'block';
-            employeeNameEl.textContent = currentEmployeeName;
+            employeeNameEl.textContent = name || 'Сотрудник';
             employeeIdLabel.textContent = `ID: ${employeeId.substring(0, 8)}...`;
+            setStatus('loading', 'Загрузка...');
+            timeText.textContent = '';
+            subText.textContent = '';
+            historyList.innerHTML = 'Загрузка отметок...';
+            setActionButtonsState({ enabled: false });
+            closeBtn.classList.add('show');
+        }
+
+        async function findEmployeeByPin(pin) {
+            const q = query(collection(db, 'salaryEmployees'), where('pin', '==', pin));
+            const snapshot = await withTimeout(getDocs(q), 10000, 'Сервер не ответил. Проверьте интернет');
+            if (snapshot.empty) return null;
+            const doc = snapshot.docs[0];
+            const data = doc.data();
+            if (data.approved === false) return null;
+            return { id: doc.id, ...data };
+        }
+
+        function enterMainMode(employeeId) {
+            showMainShell(employeeId, currentEmployeeName);
             // ★ Автоматической отметки при открытии страницы больше нет:
             // загружаем сегодняшние отметки и показываем кнопки «Пришёл» и «Ушёл».
             loadTodayAttendance(employeeId);
@@ -548,7 +594,7 @@
         // ОСНОВНАЯ ЛОГИКА ОТМЕТКИ
         // ============================================
         // Один запрос отметки одновременно не должен давать дубль
-        let attendanceInFlight = false;
+        // (переменная attendanceInFlight объявлена выше до запуска страницы)
 
         // ★ Две кнопки всегда на экране: «Пришёл» и «Ушёл» — сотрудник сам выбирает нужную.
         // Обе активны, пока идёт загрузка или отправка они временно заблокированы.
@@ -594,40 +640,63 @@
         async function loadTodayAttendance(employeeId) {
             if (attendanceInFlight) return;
             attendanceInFlight = true;
-            setActionButtonsState({ enabled: false });
             actionError.textContent = '';
-            setStatus('loading', 'Загрузка...');
             timeText.textContent = '';
             subText.textContent = '';
-            historyList.innerHTML = '';
             debugInfo.textContent = '⏳ Проверка...';
             closeBtn.classList.add('show');
 
-            try {
-                const today = new Date();
-                const todayStr = today.toISOString().slice(0, 10);
+            const today = new Date();
+            const todayStr = today.toISOString().slice(0, 10);
+            const cached = readCachedTodayLogs(employeeId, todayStr);
 
+            if (cached.length) {
+                // Мгновенно показываем сохранённые отметки, затем тихо обновляем из Firestore
+                currentLogs = cached;
+                renderHistory(cached);
+                updateAttendanceState(cached);
+                setActionButtonsState({ enabled: false });
+                subText.textContent = 'Обновляем данные...';
+                debugInfo.textContent = '⚡ Показаны сохранённые отметки';
+            } else {
+                setActionButtonsState({ enabled: false });
+                setStatus('loading', 'Загрузка...');
+                historyList.innerHTML = 'Загрузка отметок...';
+            }
+
+            try {
                 const q = query(
                     collection(db, 'attendance'),
                     where('employeeId', '==', employeeId),
                     where('date', '==', todayStr)
                 );
-                const snapshot = await getDocs(q);
+                const snapshot = await withTimeout(getDocs(q), 12000, 'Сервер не ответил');
                 const logs = [];
                 snapshot.forEach(doc => logs.push({ id: doc.id, ...doc.data() }));
-                logs.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+                logs.sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
 
                 currentLogs = logs;
                 renderHistory(logs);
                 updateAttendanceState(logs);
-                debugInfo.textContent = `📋 Отметок за сегодня: ${logs.length}`;
+                saveCachedTodayLogs(employeeId, todayStr, logs);
+                debugInfo.textContent = `📋 Отметок за сегодня: ${logs.length}` +
+                    (snapshot.metadata?.fromCache ? ' (из кэша)' : '');
             } catch (error) {
                 console.error('Ошибка загрузки отметок:', error);
-                setStatus('error', 'Ошибка загрузки');
-                subText.textContent = 'Проверьте соединение с интернетом и обновите страницу.';
-                actionError.textContent = '❌ ' + (error?.message || 'Не удалось загрузить отметки');
-                debugInfo.textContent = '❌ ' + (error?.message || error);
-                closeBtn.classList.add('show');
+                if (cached.length) {
+                    currentLogs = cached;
+                    renderHistory(cached);
+                    updateAttendanceState(cached);
+                    actionError.textContent = '⚠️ Нет связи — показаны сохранённые отметки';
+                    debugInfo.textContent = '⚠️ ' + (error?.message || error);
+                } else {
+                    setStatus('error', 'Ошибка загрузки');
+                    subText.textContent = 'Проверьте соединение с интернетом и попробуйте ещё раз.';
+                    actionError.textContent = '❌ ' + (error?.message || 'Не удалось загрузить отметки');
+                    debugInfo.textContent = '❌ ' + (error?.message || error);
+                    closeBtn.classList.add('show');
+                    setActionButtonsState({ enabled: true });
+                }
             } finally {
                 attendanceInFlight = false;
             }
@@ -704,9 +773,10 @@
                 setStatus(type, label, timeStr);
                 subText.innerHTML = `✅ Отметка сохранена.<br><small style="opacity:.7;">Возвращаемся на страницу сотрудника...</small>`;
 
-                const updatedLogs = [...currentLogs, { type, timestamp }];
+                const updatedLogs = [...currentLogs, { id: docRef.id, type, timestamp, date: dateStr, weekKey }];
                 currentLogs = updatedLogs;
                 renderHistory(updatedLogs);
+                saveCachedTodayLogs(employeeId, dateStr, updatedLogs);
 
                 debugInfo.textContent = `📝 ${type} | ${dateStr} | ${weekKey} | ID: ${docRef.id}`;
                 console.log('✅ Отметка сохранена:', { employeeId, type, dateStr, weekKey, timestamp });
