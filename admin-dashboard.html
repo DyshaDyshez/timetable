@@ -377,6 +377,21 @@
         .btn-sm.red:hover {
             filter: brightness(1.1);
         }
+        .time-edit-row {
+            display: flex;
+            gap: 8px;
+            align-items: stretch;
+        }
+        .time-edit-row input {
+            flex: 1;
+            min-width: 0;
+        }
+        .time-edit-row .btn-sm {
+            padding: 8px 12px;
+            font-size: .78rem;
+            font-weight: 700;
+            flex: 0 0 auto;
+        }
         .modal-overlay {
             display: none;
             position: fixed;
@@ -2129,16 +2144,25 @@
                     <input type="number" id="editDayHours" step="0.5" min="0" max="24" placeholder="Например: 8">
                 </div>
                 <div class="field">
-                    <label>Время начала (опционально)</label>
-                    <input type="time" id="editDayStart" value="08:00">
+                    <label>Время прихода (начало)</label>
+                    <div class="time-edit-row">
+                        <input type="time" id="editDayStart" value="08:00">
+                        <button type="button" class="btn-sm teal" id="saveInOnlyBtn" title="Сохранить только время прихода, не меняя уход и часы">✅ Только приход</button>
+                    </div>
                 </div>
                 <div class="field">
-                    <label>Время окончания (опционально)</label>
-                    <input type="time" id="editDayEnd" value="17:00">
+                    <label>Время ухода (окончание)</label>
+                    <div class="time-edit-row">
+                        <input type="time" id="editDayEnd" value="17:00">
+                        <button type="button" class="btn-sm amber" id="saveOutOnlyBtn" title="Сохранить только время ухода, не меняя приход и часы">🚪 Только уход</button>
+                    </div>
                 </div>
+                <div id="editDayMarksInfo" style="font-size:.72rem;color:var(--mut);margin-top:4px;"></div>
                 <div id="editDayHoursDisplay" style="font-size:.8rem; color:var(--teal); margin-top:8px; font-weight:600;"></div>
                 <div style="font-size:.7rem;color:var(--mut);margin-top:8px;">
-                    💡 Если часы = 0 — день станет нерабочим.
+                    💡 Кнопки «Только приход» / «Только уход» обновляют лишь одну отметку,
+                    не трогая вторую и часы (удобно, если сотрудник забыл отметиться).
+                    <br>Если часы = 0 — день станет нерабочим.
                     <br>Если часы &gt; 0 — день станет рабочим с указанными часами.
                     <br>При изменении времени начала/окончания часы пересчитываются автоматически.
                 </div>
@@ -2150,7 +2174,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin-dashboard.js?v=20261227c"></script>
+<script type="module" src="admin-dashboard.js?v=20261230a"></script>
     <script type="module" src="mobile-native.js?v=20261223a"></script>
 </body>
 </html>

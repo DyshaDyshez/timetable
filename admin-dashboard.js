@@ -2782,8 +2782,8 @@ window.editEmployeeDay = function(employeeId, dateStr, dayIndexParam) {
     }
     
     let currentHours = 0;
-    let currentStart = '08:00';
-    let currentEnd = '17:00';
+    let currentStart = '';
+    let currentEnd = '';
     let currentIsWorkDay = false;
     const wasAdminEdited = weekData?.adminEditedDays?.[dayIndex] === true;
 
@@ -2794,27 +2794,31 @@ window.editEmployeeDay = function(employeeId, dateStr, dayIndexParam) {
         const workEnd = weekData.workEnd || ['', '', '', '', '', '', ''];
 
         currentHours = hoursArr[dayIndex] || 0;
-        currentStart = workStart[dayIndex] || '08:00';
-        currentEnd = workEnd[dayIndex] || '17:00';
+        currentStart = workStart[dayIndex] || '';
+        currentEnd = workEnd[dayIndex] || '';
         currentIsWorkDay = workDays[dayIndex] || false;
     }
 
     // ★ Если день ещё не редактировался админом — подставляем фактические отметки
     if (!wasAdminEdited) {
-        const logs = allAttendance[employeeId + '_' + dateStr] || [];
+        const logs = (allAttendance[employeeId + '_' + dateStr] || [])
+            .slice()
+            .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
         if (logs.length > 0) {
             const dayInfo = calculateDayHoursFromLogs(logs);
             if (dayInfo.totalHoursDecimal > 0) {
                 currentHours = dayInfo.totalHoursDecimal;
                 currentIsWorkDay = true;
             }
-            const sortedLogs = [...logs].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
-            const firstIn = sortedLogs.find(l => l.type === 'in');
-            const lastOut = [...sortedLogs].reverse().find(l => l.type === 'out');
-            if (firstIn) currentStart = new Date(firstIn.timestamp).toTimeString().slice(0, 5);
-            if (lastOut && firstIn && lastOut.timestamp > firstIn.timestamp) {
-                currentEnd = new Date(lastOut.timestamp).toTimeString().slice(0, 5);
-            }
+            const firstIn = logs.find(l => l.type === 'in');
+            const lastOut = [...logs].reverse().find(l => l.type === 'out');
+            // Показываем именно то, что отмечено: если прихода/ухода нет — поле пустое
+            currentStart = firstIn ? new Date(firstIn.timestamp).toTimeString().slice(0, 5) : '';
+            currentEnd = lastOut ? new Date(lastOut.timestamp).toTimeString().slice(0, 5) : '';
+        } else if (!currentIsWorkDay) {
+            // Пустой день без отметок — прежние значения по умолчанию
+            currentStart = currentStart || '08:00';
+            currentEnd = currentEnd || '17:00';
         }
     }
 
@@ -2838,21 +2842,31 @@ window.editEmployeeDay = function(employeeId, dateStr, dayIndexParam) {
     sub.textContent = `Дата: ${formatDateDisplay(dateObj)} (${dayName})`;
     dateInput.value = dateStr;
     
-    if (currentIsWorkDay && currentHours > 0) {
-        hoursInput.value = currentHours;
-        startInput.value = currentStart;
-        endInput.value = currentEnd;
-    } else {
-        hoursInput.value = '';
-        startInput.value = '08:00';
-        endInput.value = '17:00';
-    }
-    
+    hoursInput.value = (currentIsWorkDay && currentHours > 0) ? currentHours : '';
+    startInput.value = currentStart;
+    endInput.value = currentEnd;
+
+    renderEditDayMarksInfo();
     updateHoursDisplay(false);
     modal.style.display = 'flex';
     modal.classList.add('active');
     setTimeout(() => hoursInput.focus(), 100);
 };
+
+/** Короткая сводка отметок дня в модалке редактирования */
+function renderEditDayMarksInfo() {
+    const el = document.getElementById('editDayMarksInfo');
+    if (!el || !editDayData) return;
+    const logs = (allAttendance[editDayData.employeeId + '_' + editDayData.dateStr] || [])
+        .slice()
+        .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+    const firstIn = logs.find(l => l.type === 'in');
+    const lastOut = [...logs].reverse().find(l => l.type === 'out');
+    const inStr = firstIn ? new Date(firstIn.timestamp).toTimeString().slice(0, 5) : null;
+    const outStr = lastOut ? new Date(lastOut.timestamp).toTimeString().slice(0, 5) : null;
+    el.innerHTML = `Отметки за день: <b style="color:${inStr ? 'var(--teal)' : 'var(--amber)'}">✅ приход ${inStr || 'не отмечен'}</b> · ` +
+        `<b style="color:${outStr ? 'var(--teal)' : 'var(--amber)'}">🚪 уход ${outStr || 'не отмечен'}</b>`;
+}
 
 /** Часы между start и end (HH:MM). Поддерживает переход через полночь. */
 function getHoursFromTimeRange(start, end) {
@@ -2879,7 +2893,7 @@ function updateHoursDisplay(applyToInput = true) {
 
     if (computed === null) {
         if (hoursDisplay) {
-            hoursDisplay.textContent = '⏱ укажите время начала и окончания';
+            hoursDisplay.textContent = '⏱ укажите время прихода и ухода';
             hoursDisplay.style.color = 'var(--mut)';
         }
         return;
@@ -2953,7 +2967,7 @@ async function saveEmployeeDay() {
     if (hours > 0) {
         const computed = getHoursFromTimeRange(start, end);
         if (computed === null || computed <= 0) {
-            showNotification('❌ Время начала и окончания не должны совпадать', true);
+            showNotification('❌ Укажите время прихода и ухода (они не должны совпадать)', true);
             return;
         }
     }
@@ -3075,6 +3089,136 @@ async function saveEmployeeDay() {
     }
 }
 
+/** Сохраняет только приход ('in') или только уход ('out'), не трогая вторую отметку и часы */
+async function saveAttendanceSide(type) {
+    if (!editDayData) {
+        showNotification('❌ Нет данных для сохранения', true);
+        return;
+    }
+    if (isSaving) return;
+
+    const input = document.getElementById(type === 'in' ? 'editDayStart' : 'editDayEnd');
+    const timeStr = (input?.value || '').trim();
+    if (!/^\d{2}:\d{2}$/.test(timeStr)) {
+        showNotification(type === 'in' ? '❌ Укажите время прихода' : '❌ Укажите время ухода', true);
+        input?.focus();
+        return;
+    }
+
+    const { employeeId, employeeName, dateStr, weekKey } = editDayData;
+    const btn = document.getElementById(type === 'in' ? 'saveInOnlyBtn' : 'saveOutOnlyBtn');
+    const btnLabel = type === 'in' ? '✅ Только приход' : '🚪 Только уход';
+    isSaving = true;
+    if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
+
+    try {
+        const q = query(
+            collection(db, 'attendance'),
+            where('employeeId', '==', employeeId),
+            where('date', '==', dateStr)
+        );
+        const snap = await getDocs(q);
+        const logs = snap.docs
+            .map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+
+        // Для ухода: если время меньше времени прихода — считаем, что уход на следующий день (ночная смена)
+        let tsDateStr = dateStr;
+        if (type === 'out') {
+            const ins = logs.filter(l => l.type === 'in');
+            if (ins.length > 0) {
+                const lastInTime = new Date(ins[ins.length - 1].timestamp).toTimeString().slice(0, 5);
+                if (timeStr === lastInTime) {
+                    showNotification('❌ Время прихода и ухода совпадают — укажите другое время ухода', true);
+                    return;
+                }
+                if (timeStr < lastInTime) tsDateStr = addDaysToDateStr(dateStr, 1);
+            }
+        }
+
+        const timestamp = buildAttendanceTimestamp(tsDateStr, timeStr);
+        if (!timestamp) {
+            showNotification('❌ Некорректное время', true);
+            return;
+        }
+
+        // Для прихода: он должен быть раньше уже отмеченного ухода
+        if (type === 'in') {
+            const outs = logs.filter(l => l.type === 'out');
+            if (outs.length > 0 && new Date(timestamp).getTime() > new Date(outs[0].timestamp).getTime()) {
+                const outTime = new Date(outs[0].timestamp).toTimeString().slice(0, 5);
+                showNotification(`❌ Приход позже отметки ухода (${outTime}) — укажите время прихода раньше или исправьте уход`, true);
+                return;
+            }
+        }
+
+        const sameType = logs.filter(l => l.type === type);
+        let action;
+        if (sameType.length > 0) {
+            const target = type === 'in' ? sameType[0] : sameType[sameType.length - 1];
+            await updateDoc(doc(db, 'attendance', target.id), {
+                timestamp,
+                date: dateStr,
+                weekKey
+            });
+            action = type === 'in' ? 'attendance_in_edited' : 'attendance_out_edited';
+        } else {
+            await addDoc(collection(db, 'attendance'), {
+                employeeId,
+                timestamp,
+                type,
+                date: dateStr,
+                weekKey,
+                source: 'admin'
+            });
+            action = type === 'in' ? 'attendance_in_set' : 'attendance_out_set';
+        }
+
+        // Если день был отредактирован админом — пересчитываем часы/время в salaryWeeks,
+        // но только когда обе отметки на месте (иначе открытый день раздул бы часы)
+        const hasIn = type === 'in' ? true : logs.some(l => l.type === 'in');
+        const hasOut = type === 'out' ? true : logs.some(l => l.type === 'out');
+        if (hasIn && hasOut) {
+            try {
+                await syncAdminEditedDayFromAttendance(employeeId, dateStr);
+            } catch (syncError) {
+                console.warn('Не удалось обновить день в salaryWeeks:', syncError);
+            }
+        }
+
+        try {
+            await logAction(action, {
+                employeeName,
+                employeeId,
+                date: dateStr,
+                time: timeStr,
+                source: 'admin'
+            });
+        } catch (logError) {
+            console.warn('Не удалось записать действие в аудит:', logError);
+        }
+
+        const modal = document.getElementById('editDayModal');
+        if (modal) {
+            modal.classList.remove('active');
+            modal.style.display = 'none';
+        }
+
+        if (type === 'in' && !hasOut) {
+            showNotification('✅ Приход сохранён. Уход не отмечен — часы считаются до текущего времени');
+        } else if (type === 'out' && !hasIn) {
+            showNotification('✅ Уход сохранён. Приход не отмечен — добавьте время прихода');
+        } else {
+            showNotification(type === 'in' ? '✅ Время прихода сохранено' : '✅ Время ухода сохранено');
+        }
+    } catch (error) {
+        showNotification('❌ Ошибка сохранения: ' + (error?.message || error), true);
+    } finally {
+        isSaving = false;
+        if (btn) { btn.disabled = false; btn.textContent = btnLabel; }
+    }
+}
+
 document.getElementById('editDayCancelBtn')?.addEventListener('click', () => {
     document.getElementById('editDayModal').classList.remove('active');
     document.getElementById('editDayModal').style.display = 'none';
@@ -3088,6 +3232,8 @@ document.getElementById('editDayModal')?.addEventListener('click', (e) => {
 });
 
 document.getElementById('editDaySaveBtn')?.addEventListener('click', saveEmployeeDay);
+document.getElementById('saveInOnlyBtn')?.addEventListener('click', () => saveAttendanceSide('in'));
+document.getElementById('saveOutOnlyBtn')?.addEventListener('click', () => saveAttendanceSide('out'));
 
 document.getElementById('editDayStart')?.addEventListener('change', () => updateHoursDisplay(true));
 document.getElementById('editDayEnd')?.addEventListener('change', () => updateHoursDisplay(true));

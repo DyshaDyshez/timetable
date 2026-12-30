@@ -112,6 +112,10 @@
             'settings_changed': { text: 'Изменены настройки', icon: '⚙️' },
             'day_edited': { text: 'Отредактирован день', icon: '✏️' },
             'attendance_deleted': { text: 'Удалены отметки', icon: '🗑️' },
+            'attendance_in_set': { text: 'Поставлен приход', icon: '✅' },
+            'attendance_in_edited': { text: 'Изменён приход', icon: '✅' },
+            'attendance_out_set': { text: 'Поставлен уход', icon: '🚪' },
+            'attendance_out_edited': { text: 'Изменён уход', icon: '🚪' },
             'employee_added': { text: 'Добавлен сотрудник', icon: '➕' },
             'employee_deleted': { text: 'Удален сотрудник', icon: '❌' },
             'adminLogin': { text: 'Вход в админку', icon: '🔑' },
@@ -158,6 +162,7 @@
                     if (d.employeeName) detailsHtml += `Сотрудник: <b>${d.employeeName}</b>. `;
                     if (d.amount) detailsHtml += `Сумма: <b>${Number(d.amount).toLocaleString()} ₽</b>. `;
                     if (d.date) detailsHtml += `Дата: ${d.date}. `;
+                    if (d.time) detailsHtml += `Время: ${d.time}. `;
                     if (d.hours !== undefined) detailsHtml += `Часы: ${d.hours}ч. `;
                     if (d.deletedCount !== undefined) detailsHtml += `Удалено: ${d.deletedCount}. `;
                     if (d.email) detailsHtml += `Email: ${d.email}. `;
