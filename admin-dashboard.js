@@ -42,16 +42,17 @@ import {
     SELF_EMPLOYMENT_LABEL,
     isSelfEmploymentBonus,
     normalizeBonusLabel,
+    withComputedSelfEmployment,
     withCarryBonuses,
     toCarryBonuses
-} from './modules/adjustments.js?v=20261224';
+} from './modules/adjustments.js?v=20261230b';
 import {
     calculateOrderedPayroll,
     normalizePayrollRowOrder,
     DEFAULT_PAYROLL_ROW_ORDER,
     PAYROLL_ROW_KEYS,
     PAYROLL_ROW_LABELS
-} from './modules/payroll.js?v=20261223';
+} from './modules/payroll.js?v=20261230b';
 import {
     ADVANCE_REPAY_WEEKS,
     getAdvanceRemaining,
@@ -806,7 +807,8 @@ function calculatePayroll({
         baseAmount: Number(stats?.total) || 0,
         bonusesAmount: (Number(adjustments.regularBonusesTotal) || 0) + (Number(adjustments.retouchAmount) || 0),
         deductionsTotal: adjustments.deductionsTotal,
-        selfEmploymentAmount: adjustments.selfEmploymentAmount,
+        selfEmploymentAmount: 0,
+        selfEmploymentRate: adjustments.selfEmploymentActive ? SELF_EMPLOYMENT_RATE : 0,
         percentRate: rateDecimal,
         rowOrder: rowOrder || settings?.rowOrder
     };
@@ -816,7 +818,7 @@ function calculatePayroll({
 
     return {
         ...ordered,
-        adjustments,
+        adjustments: withComputedSelfEmployment(adjustments, ordered.selfEmploymentAmount),
         dedRate: rateDecimal,
         dedRatePercent: ordered.percentRatePercent,
         hasDed: rateDecimal > 0,
@@ -2223,12 +2225,13 @@ function payoutAdjustmentEditorHtml({
             return payrollRowShellHtml({
                 key: 'selfEmployment',
                 title: `➕ ${SELF_EMPLOYMENT_LABEL}`,
-                subtitle: 'Автоматическая надбавка 6%',
+                subtitle: 'Автоматическая надбавка 6% — финальная строка',
                 body: `
                     ${selfEmploymentBtnHtml}
-                    <div class="payroll-row-hint">Сумма считается автоматически: 6% от основной ЗП, надбавок и ретуши. Порядок строки влияет на расчёт.</div>
+                    <div class="payroll-row-hint">Сумма считается автоматически: 6% от суммы после вычета 20% и остальных надбавок/удержаний (строка всегда последняя).</div>
                 `,
-                attrs: ` data-active="${selfEmploymentActive ? '1' : '0'}" data-line-id="${escapeHtml(selfEmploymentLine?.id || '')}"`
+                attrs: ` data-active="${selfEmploymentActive ? '1' : '0'}" data-line-id="${escapeHtml(selfEmploymentLine?.id || '')}"`,
+                locked: true
             });
         }
         return '';
@@ -4294,29 +4297,18 @@ function showRequestDetailsImpl(requestId) {
     `;
     
     // ★ Черновик надбавок/вычетов/ретуши/самозанятости из редактора модалки
-    function calcSelfEmploymentAmount() {
-        const retouch = readRetouchDraft();
-        const retouchAmount = retouch.enabled ? (Number(retouch.rate) || 0) * (Number(retouch.count) || 0) : 0;
-        let otherBonuses = 0;
-        document.querySelectorAll('#adjBonusesList .adj-line').forEach(row => {
-            otherBonuses += parseFloat(row.querySelector('.adj-amount')?.value) || 0;
-        });
-        const sysadminLine = readSysadminBonusLineFromEditor();
-        if (sysadminLine) otherBonuses += Number(sysadminLine.amount) || 0;
-        const base = Math.max(0, (Number(stats.total) || 0) + otherBonuses + retouchAmount);
-        return Math.round(base * SELF_EMPLOYMENT_RATE);
-    }
-
     function readDraftAdjustments() {
         const bonusLines = readAdjustmentLines('bonus');
         const sysadminLine = readSysadminBonusLineFromEditor();
         if (sysadminLine) bonusLines.push(sysadminLine);
         const selfRow = document.querySelector('#payrollRows [data-row-key="selfEmployment"]');
+        // Строка-маркер: включённый тумблер = строка есть в bonuses.
+        // Сама сумма 6% считается в calculateOrderedPayroll по ставке (после 20% и остальных строк).
         if (selfRow && selfRow.dataset.active === '1') {
             bonusLines.push({
                 id: selfRow.dataset.lineId || createAdjustmentLine().id,
                 label: SELF_EMPLOYMENT_LABEL,
-                amount: calcSelfEmploymentAmount()
+                amount: 0
             });
         }
         return {
@@ -4357,7 +4349,8 @@ function showRequestDetailsImpl(requestId) {
             baseAmount: Number(stats.total) || 0,
             bonusesAmount: (Number(totals.regularBonusesTotal) || 0) + (Number(totals.retouchAmount) || 0),
             deductionsTotal: Number(totals.deductionsTotal) || 0,
-            selfEmploymentAmount: Number(totals.selfEmploymentAmount) || 0,
+            selfEmploymentAmount: 0,
+            selfEmploymentRate: totals.selfEmploymentActive ? SELF_EMPLOYMENT_RATE : 0,
             percentRate: settingsDraft.percentEnabled ? settingsDraft.deductRate / 100 : 0,
             rowOrder: settingsDraft.rowOrder
         };
@@ -4484,7 +4477,8 @@ function showRequestDetailsImpl(requestId) {
         updateRowAmount('deductions', `−${Math.round(totals.deductionsTotal).toLocaleString()} ₽`, totals.deductionsTotal > 0 ? 'var(--red)' : 'var(--mut)');
         updateRowAmount('bonuses', `+${Math.round((Number(totals.regularBonusesTotal) || 0) + (Number(totals.retouchAmount) || 0)).toLocaleString()} ₽`, 'var(--amber2)');
         updateRowAmount('advance', `−${Math.round(ordered.advanceDeduction).toLocaleString()} ₽`, ordered.advanceDeduction > 0 ? 'var(--red)' : 'var(--mut)');
-        updateRowAmount('selfEmployment', `+${Math.round(totals.selfEmploymentAmount).toLocaleString()} ₽`, totals.selfEmploymentAmount > 0 ? 'var(--teal)' : 'var(--mut)');
+        const selfAmount = Number(ordered.selfEmploymentAmount) || 0;
+        updateRowAmount('selfEmployment', `+${Math.round(selfAmount).toLocaleString()} ₽`, selfAmount > 0 ? 'var(--teal)' : 'var(--mut)');
 
         const pctLabel = document.getElementById('payrollPercentCheckLabel');
         if (pctLabel) pctLabel.textContent = `Вычитать ${settingsDraft.deductRate}% ?`;
@@ -4496,7 +4490,10 @@ function showRequestDetailsImpl(requestId) {
         syncPayrollMoveButtons();
 
         const bd = document.getElementById('adminPayrollBreakdown');
-        if (bd) bd.innerHTML = payrollBreakdownHtml({ ...ordered, adjustments: totals }, settings.role);
+        if (bd) bd.innerHTML = payrollBreakdownHtml({
+            ...ordered,
+            adjustments: withComputedSelfEmployment(totals, ordered.selfEmploymentAmount)
+        }, settings.role);
         return draft;
     }
 
@@ -4590,10 +4587,18 @@ function showRequestDetailsImpl(requestId) {
             if (cancelRequestBtn) cancelRequestBtn.disabled = true;
 
             try {
-                // ★ Сохраняем надбавки/вычеты/ретушь именно за эту неделю
+                // ★ Сохраняем надбавки/вычеты/ретушь именно за эту неделю.
+                // Строка 6% самозанятости хранится с фактически рассчитанной суммой
+                // (6% от суммы после вычета 20% и остальных строк).
+                const computedSelfAmount = Number(ordered.selfEmploymentAmount) || 0;
+                const bonusesForSave = (Array.isArray(totals.bonuses) ? totals.bonuses : []).map(line =>
+                    isSelfEmploymentBonus(line)
+                        ? { ...line, amount: Math.round(computedSelfAmount * 100) / 100 }
+                        : line
+                );
                 const adjustmentPayload = toFirestoreAdjustments({
                     deductions: totals.deductions,
-                    bonuses: totals.bonuses,
+                    bonuses: bonusesForSave,
                     retouch: totals.retouch
                 });
                 const adjustmentHasData = adjustmentPayload.deductions.length > 0
@@ -4622,7 +4627,7 @@ function showRequestDetailsImpl(requestId) {
                     deductionDisabled: !settingsDraft.percentEnabled,
                     rowOrder: settingsDraft.rowOrder,
                     advanceRepay4Weeks: settingsDraft.advanceRepay4Weeks,
-                    ...getCarryBonusesUpdate(request.employeeId, request.weekKey, totals.bonuses),
+                    ...getCarryBonusesUpdate(request.employeeId, request.weekKey, bonusesForSave),
                     updatedAt: new Date().toISOString()
                 }, { merge: true });
 
@@ -4644,11 +4649,11 @@ function showRequestDetailsImpl(requestId) {
                     retouchAmount: Math.round(totals.retouchAmount),
                     retouchCount: totals.retouch.count,
                     retouchRate: totals.retouch.rate,
-                    bonuses: totals.bonuses,
-                    deductions: totals.deductions,
+                    bonuses: adjustmentPayload.bonuses,
+                    deductions: adjustmentPayload.deductions,
                     adjustments: {
-                        deductions: totals.deductions,
-                        bonuses: totals.bonuses,
+                        deductions: adjustmentPayload.deductions,
+                        bonuses: adjustmentPayload.bonuses,
                         retouch: totals.retouch
                     },
                     rowOrder: settingsDraft.rowOrder,

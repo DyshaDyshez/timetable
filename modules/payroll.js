@@ -45,15 +45,13 @@ export function normalizePayrollRowOrder(order) {
         if (!key || !PAYROLL_ROW_KEYS.includes(key) || result.includes(key)) continue;
         result.push(key);
     }
-    // «Основная ЗП» всегда первая — она задаёт базу расчёта.
-    const baseIndex = result.indexOf('base');
-    if (baseIndex > 0) result.splice(baseIndex, 1);
-    if (!result.includes('base')) result.unshift('base');
     for (const key of DEFAULT_PAYROLL_ROW_ORDER) {
         if (!result.includes(key)) result.push(key);
     }
-    // base должен быть строго первым
-    return ['base', ...result.filter(key => key !== 'base')];
+    // «Основная ЗП» всегда первая — она задаёт базу расчёта,
+    // «6% САМОЗАНЯТОСТЬ» всегда последняя — применяется после вычета 20% и остальных строк.
+    const rest = result.filter(key => key !== 'base' && key !== 'selfEmployment');
+    return ['base', ...rest, 'selfEmployment'];
 }
 
 function roundMoney(value) {
@@ -79,6 +77,10 @@ export function calculateOrderedPayroll({
     bonusesAmount = 0,
     deductionsTotal = 0,
     selfEmploymentAmount = 0,
+    // ★ Если задана ставка (0.06), 6% считаются от накопленной суммы
+    // в позиции строки «6% САМОЗАНЯТОСТЬ» (по умолчанию — после 20% и остальных строк).
+    // selfEmploymentAmount остаётся для обратной совместимости (фиксированная сумма).
+    selfEmploymentRate = 0,
     advanceDeduction = 0,
     percentRate = 0,
     rowOrder = DEFAULT_PAYROLL_ROW_ORDER
@@ -88,6 +90,7 @@ export function calculateOrderedPayroll({
     const bonuses = Math.max(0, Number(bonusesAmount) || 0);
     const deductions = Math.max(0, Number(deductionsTotal) || 0);
     const selfEmployment = Math.max(0, Number(selfEmploymentAmount) || 0);
+    const selfRate = clampRate(selfEmploymentRate);
     const requestedAdvance = Math.max(0, Number(advanceDeduction) || 0);
     const rate = clampRate(percentRate);
 
@@ -96,6 +99,7 @@ export function calculateOrderedPayroll({
         let percentDeduction = 0;
         let percentBase = 0;
         let actualAdvance = 0;
+        let computedSelfEmployment = 0;
         const steps = [];
 
         for (const key of order) {
@@ -127,8 +131,13 @@ export function calculateOrderedPayroll({
                     running -= actualAdvance;
                     break;
                 case 'selfEmployment':
-                    amount = selfEmployment;
-                    running += selfEmployment;
+                    // Финальная строка: 6% от суммы, накопленной к этому месту
+                    // (после вычета %, вычетов, надбавок и аванса).
+                    amount = selfRate > 0
+                        ? roundMoney(Math.max(0, running) * selfRate)
+                        : selfEmployment;
+                    computedSelfEmployment = amount;
+                    running += amount;
                     break;
                 default:
                     break;
@@ -149,6 +158,7 @@ export function calculateOrderedPayroll({
             percentDeduction: roundMoney(percentDeduction),
             percentBase: roundMoney(percentBase),
             advanceApplied: roundMoney(actualAdvance),
+            selfEmploymentAmount: roundMoney(computedSelfEmployment),
             steps
         };
     };
@@ -170,7 +180,8 @@ export function calculateOrderedPayroll({
         result = run(safeAdvance);
     }
 
-    const grossTotal = roundMoney(base + bonuses + selfEmployment);
+    const computedSelfEmployment = roundMoney(result.selfEmploymentAmount);
+    const grossTotal = roundMoney(base + bonuses + computedSelfEmployment);
 
     return {
         rowOrder: order,
@@ -184,8 +195,9 @@ export function calculateOrderedPayroll({
         percentBase: result.percentBase,
         deductionsTotal: roundMoney(deductions),
         bonusesAmount: roundMoney(bonuses),
-        bonusesTotal: roundMoney(bonuses + selfEmployment),
-        selfEmploymentAmount: roundMoney(selfEmployment),
+        bonusesTotal: roundMoney(bonuses + computedSelfEmployment),
+        selfEmploymentAmount: computedSelfEmployment,
+        selfEmploymentRate: selfRate,
         advanceRequested: roundMoney(requestedAdvance),
         advanceDeduction: result.advanceApplied,
         steps: result.steps

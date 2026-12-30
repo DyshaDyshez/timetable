@@ -23,12 +23,14 @@ import {
     SYSADMIN_BONUS_KEY,
     SYSADMIN_BONUS_DEFAULT_LABEL,
     RETOUCH_DEFAULT_RATE,
+    SELF_EMPLOYMENT_RATE,
     SELF_EMPLOYMENT_LABEL,
     isSelfEmploymentBonus,
+    withComputedSelfEmployment,
     withCarryBonuses,
     normalizeCarryBonuses
-} from './modules/adjustments.js?v=20261224';
-import { calculateOrderedPayroll, normalizePayrollRowOrder } from './modules/payroll.js?v=20261223';
+} from './modules/adjustments.js?v=20261230b';
+import { calculateOrderedPayroll, normalizePayrollRowOrder } from './modules/payroll.js?v=20261230b';
 import {
     ADVANCE_REPAY_WEEKS,
     getAdvanceRemaining,
@@ -557,7 +559,7 @@ async function fetchWeekBundle(weekKey) {
     const fromCache = [weekSnap, adjSnap, paidSnap, pendingSnap]
         .some(s => s.metadata?.fromCache === true);
     return {
-        dbWeek,
+        weekDoc: dbWeek,
         adjustmentsRaw,
         paidRequest: paidRequests[0] || null,
         pendingRequest: !pendingSnap.empty,
@@ -1218,12 +1220,13 @@ function update() {
     document.getElementById('lOt2').textContent = formatHours(ot2) + ' ч';
 
     // ★ Дополнительные вычеты / надбавки / ретушь от администратора
-    const adjustmentTotals = getAdjustmentTotals(currentAdjustments);
+    let adjustmentTotals = getAdjustmentTotals(currentAdjustments);
     const orderedInput = {
         baseAmount: Number(total) || 0,
         bonusesAmount: (Number(adjustmentTotals.regularBonusesTotal) || 0) + (Number(adjustmentTotals.retouchAmount) || 0),
         deductionsTotal: Number(adjustmentTotals.deductionsTotal) || 0,
-        selfEmploymentAmount: Number(adjustmentTotals.selfEmploymentAmount) || 0,
+        selfEmploymentAmount: 0,
+        selfEmploymentRate: adjustmentTotals.selfEmploymentActive ? SELF_EMPLOYMENT_RATE : 0,
         percentRate: getDeductionRate(EMPLOYEE_ID, settings),
         rowOrder: normalizePayrollRowOrder(settings.rowOrder)
     };
@@ -1262,6 +1265,8 @@ function update() {
         : 0;
     const ordered = calculateOrderedPayroll({ ...orderedInput, advanceDeduction: appliedAdvance });
     const beforeAdvance = calculateOrderedPayroll({ ...orderedInput, advanceDeduction: 0 });
+    // ★ 6% самозанятости — от суммы после вычета 20% и остальных строк
+    adjustmentTotals = withComputedSelfEmployment(adjustmentTotals, ordered.selfEmploymentAmount);
     const grossTotal = ordered.grossTotal;
     const dedRate = ordered.percentRate;
     const dedRatePercent = ordered.percentRatePercent;
@@ -1992,7 +1997,7 @@ async function openSalaryModal() {
     }
     const totalAdvances = fetchedAdvances.reduce((sum, adv) => sum + getAdvanceRemaining(adv), 0);
 
-    const adjustmentTotals = getAdjustmentTotals(currentAdjustments);
+    let adjustmentTotals = getAdjustmentTotals(currentAdjustments);
     const hasDed = getDeductionRate(EMPLOYEE_ID, settings) > 0;
     const systemEnabled = settings.advanceRepay4Weeks === true;
     const scheduledDue = systemEnabled
@@ -2004,12 +2009,15 @@ async function openSalaryModal() {
         baseAmount: Number(stats.total) || 0,
         bonusesAmount: (Number(adjustmentTotals.regularBonusesTotal) || 0) + (Number(adjustmentTotals.retouchAmount) || 0),
         deductionsTotal: Number(adjustmentTotals.deductionsTotal) || 0,
-        selfEmploymentAmount: Number(adjustmentTotals.selfEmploymentAmount) || 0,
+        selfEmploymentAmount: 0,
+        selfEmploymentRate: adjustmentTotals.selfEmploymentActive ? SELF_EMPLOYMENT_RATE : 0,
         percentRate: getDeductionRate(EMPLOYEE_ID, settings),
         rowOrder: normalizePayrollRowOrder(settings.rowOrder)
     };
     const beforeAdvance = calculateOrderedPayroll({ ...baseInput, advanceDeduction: 0 });
     const withAdvance = calculateOrderedPayroll({ ...baseInput, advanceDeduction: defaultDeduct });
+    // ★ 6% самозанятости — от суммы после вычета 20% и остальных строк
+    adjustmentTotals = withComputedSelfEmployment(adjustmentTotals, withAdvance.selfEmploymentAmount);
     const netBeforeAdvance = beforeAdvance.netValue;
     const netPay = withAdvance.netValue;
     const dedRatePercent = withAdvance.percentRatePercent;
@@ -2032,6 +2040,7 @@ async function openSalaryModal() {
         dedRatePercent,
         percentDeduction,
         adjustmentTotals,
+        selfEmploymentAmount: withAdvance.selfEmploymentAmount,
         grossTotal,
         netBeforeAdvance,
         netPay: netPay,
@@ -2102,7 +2111,7 @@ async function openSalaryModal() {
                 if (selfAmount > 0) {
                     rows.push(`<div class="salary-extra-row bonus">
                         <span class="extra-label">➕ ${SELF_EMPLOYMENT_LABEL}</span>
-                        <span class="extra-value">+${Math.round(selfAmount).toLocaleString()} ₽</span>
+                        <span class="extra-value" id="salaryModalSelfEmploymentValue">+${Math.round(selfAmount).toLocaleString()} ₽</span>
                     </div>`);
                 }
             }
@@ -2158,6 +2167,10 @@ async function openSalaryModal() {
             _modalData.percentDeduction = result.percentDeduction;
             _modalData.dedRatePercent = result.percentRatePercent;
             _modalData.grossTotal = result.grossTotal;
+            _modalData.selfEmploymentAmount = result.selfEmploymentAmount;
+            _modalData.adjustmentTotals = withComputedSelfEmployment(_modalData.adjustmentTotals, result.selfEmploymentAmount);
+            const selfEl = document.getElementById('salaryModalSelfEmploymentValue');
+            if (selfEl) selfEl.textContent = '+' + Math.round(result.selfEmploymentAmount).toLocaleString() + ' ₽';
             _modalData.netBeforeAdvance = calculateOrderedPayroll({ ...baseInput, advanceDeduction: 0 }).netValue;
         };
 

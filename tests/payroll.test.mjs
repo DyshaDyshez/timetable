@@ -9,8 +9,10 @@ import {
 } from '../modules/payroll.js';
 import {
     getAdjustmentTotals,
+    withComputedSelfEmployment,
     withCarryBonuses,
     toCarryBonuses,
+    toFirestoreAdjustments,
     normalizeCarryBonuses,
     SELF_EMPLOYMENT_LABEL,
     SYSADMIN_BONUS_KEY
@@ -92,10 +94,54 @@ test('аванс не уводит выплату в минус: удержив�
     near(r.netValue, 0, 0.01, 'net');
 });
 
-test('нормализация порядка: база всегда первая, дубли/неизвестные ключи убираются', () => {
+test('нормализация порядка: база первая, 6% самозанятость всегда последняя, дубли убираются', () => {
     const order = normalizePayrollRowOrder(['selfEmployment', 'percent', 'percent', 'unknown', 'bonuses']);
     assert.equal(order[0], 'base');
-    assert.deepEqual(order.slice(1), ['selfEmployment', 'percent', 'bonuses', 'deductions', 'advance']);
+    assert.equal(order[order.length - 1], 'selfEmployment');
+    assert.deepEqual(order.slice(1, -1), ['percent', 'bonuses', 'deductions', 'advance']);
+});
+
+test('6% самозанятость считается после вычета 20% и остальных надбавок/удержаний', () => {
+    const r = calculateOrderedPayroll({
+        baseAmount: 10000,
+        bonusesAmount: 1000,
+        deductionsTotal: 500,
+        selfEmploymentAmount: 0,
+        selfEmploymentRate: 0.06,
+        advanceDeduction: 0,
+        percentRate: 0.2
+    });
+    // 10000 − 2000 (20%) − 500 + 1000 = 8500 → 6% = 510 → к выплате 9010
+    near(r.selfEmploymentAmount, 510, 0.01, '6% amount');
+    near(r.netValue, 9010, 0.01, 'net');
+    near(r.grossTotal, 11510, 0.01, 'gross');
+});
+
+test('6% самозанятость применяется финально — после удержания аванса', () => {
+    const r = calculateOrderedPayroll({
+        baseAmount: 10000,
+        bonusesAmount: 0,
+        deductionsTotal: 0,
+        selfEmploymentAmount: 0,
+        selfEmploymentRate: 0.06,
+        advanceDeduction: 2000,
+        percentRate: 0.2
+    });
+    // 10000 − 2000 (20%) − 2000 (аванс) = 6000 → 6% = 360 → к выплате 6360
+    near(r.selfEmploymentAmount, 360, 0.01, '6% amount');
+    near(r.netValue, 6360, 0.01, 'net');
+});
+
+test('без включённой строки 6% самозанятости сумма не начисляется', () => {
+    const r = calculateOrderedPayroll({
+        baseAmount: 10000,
+        selfEmploymentAmount: 0,
+        selfEmploymentRate: 0,
+        advanceDeduction: 0,
+        percentRate: 0.2
+    });
+    near(r.selfEmploymentAmount, 0);
+    near(r.netValue, 8000);
 });
 
 console.log('\n2. Надбавки и перенос на следующие недели');
@@ -112,6 +158,37 @@ test('getAdjustmentTotals отделяет 6% самозанятость от о
     near(totals.selfEmploymentAmount, 900);
     near(totals.regularBonusesTotal, 2500);
     near(totals.deductionsTotal, 1000);
+    assert.equal(totals.selfEmploymentActive, true);
+});
+
+test('getAdjustmentTotals: строка-маркер 6% с нулевой суммой остаётся включённой', () => {
+    const totals = getAdjustmentTotals({
+        bonuses: [
+            { label: SELF_EMPLOYMENT_LABEL, amount: 0 },
+            { label: 'Премия', amount: 2000 }
+        ]
+    });
+    assert.equal(totals.selfEmploymentActive, true);
+    near(totals.selfEmploymentAmount, 0);
+    near(totals.regularBonusesTotal, 2000);
+    // Маркер не теряется при сохранении в Firestore
+    const saved = toFirestoreAdjustments({ bonuses: totals.bonuses });
+    assert.equal(saved.bonuses.some(l => l.label === SELF_EMPLOYMENT_LABEL), true);
+});
+
+test('withComputedSelfEmployment подставляет рассчитанную сумму 6% в снимок итогов и строку', () => {
+    const totals = getAdjustmentTotals({
+        bonuses: [
+            { id: 'se1', label: SELF_EMPLOYMENT_LABEL, amount: 0 },
+            { id: 'b1', label: 'Премия', amount: 2000 }
+        ]
+    });
+    const computed = withComputedSelfEmployment(totals, 510);
+    near(computed.selfEmploymentAmount, 510);
+    near(computed.bonusesTotal, 2510);
+    near(computed.regularBonusesTotal, 2000);
+    assert.equal(computed.bonuses.find(l => l.id === 'se1').amount, 510);
+    assert.equal(computed.bonuses.find(l => l.id === 'b1').amount, 2000);
 });
 
 test('toCarryBonuses переносит только ручные надбавки', () => {

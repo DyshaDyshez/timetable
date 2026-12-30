@@ -99,9 +99,8 @@ export function getAdjustmentTotals(data = {}) {
     const retouchAmount = adjustments.retouch.enabled
         ? adjustments.retouch.rate * adjustments.retouch.count
         : 0;
-    const selfEmploymentAmount = adjustments.bonuses
-        .filter(isSelfEmploymentBonus)
-        .reduce((sum, line) => sum + line.amount, 0);
+    const selfEmploymentLines = adjustments.bonuses.filter(isSelfEmploymentBonus);
+    const selfEmploymentAmount = selfEmploymentLines.reduce((sum, line) => sum + line.amount, 0);
     // Надбавки без «6% САМОЗАНЯТОСТЬ» (она теперь отдельная строка расчёта)
     const regularBonusesTotal = Math.max(0, bonusesTotal - selfEmploymentAmount);
     const additionsTotal = bonusesTotal + retouchAmount;
@@ -111,8 +110,37 @@ export function getAdjustmentTotals(data = {}) {
         bonusesTotal,
         regularBonusesTotal,
         selfEmploymentAmount,
+        // ★ Флаг включённой строки: хранимая сумма может быть 0/устаревшей,
+        // фактическая сумма 6% всегда пересчитывается в calculateOrderedPayroll.
+        selfEmploymentActive: selfEmploymentLines.length > 0,
         deductionsTotal,
         retouchAmount,
+        additionsTotal,
+        hasAny: additionsTotal > 0 || deductionsTotal > 0
+    };
+}
+
+/**
+ * Подставляет фактически рассчитанную сумму 6% самозанятости
+ * в снимок итогов и в саму строку bonuses (для сохранения/отображения/ведомости).
+ */
+export function withComputedSelfEmployment(totals = {}, computedAmount = 0) {
+    const source = totals && typeof totals === 'object' ? totals : {};
+    const amount = Math.max(0, Math.round((Number(computedAmount) || 0) * 100) / 100);
+    const bonuses = (Array.isArray(source.bonuses) ? source.bonuses : [])
+        .map(line => isSelfEmploymentBonus(line) ? { ...line, amount } : line);
+    const regularBonusesTotal = Math.max(0, Number(source.regularBonusesTotal) || 0);
+    const retouchAmount = Math.max(0, Number(source.retouchAmount) || 0);
+    const deductionsTotal = Math.max(0, Number(source.deductionsTotal) || 0);
+    const bonusesTotal = regularBonusesTotal + amount;
+    const additionsTotal = bonusesTotal + retouchAmount;
+    return {
+        ...source,
+        bonuses,
+        selfEmploymentAmount: amount,
+        selfEmploymentActive: bonuses.some(isSelfEmploymentBonus),
+        bonusesTotal,
+        regularBonusesTotal,
         additionsTotal,
         hasAny: additionsTotal > 0 || deductionsTotal > 0
     };
@@ -162,8 +190,11 @@ export function toFirestoreAdjustments(data = {}) {
     const adjustments = normalizeAdjustments(data);
     return {
         deductions: adjustments.deductions.filter(line => line.amount > 0),
-        // ★ Строку сис-админа сохраняем даже с нулевой суммой, чтобы не потерять переименование
-        bonuses: adjustments.bonuses.filter(line => line.amount > 0 || (isSysadminBonusLine(line) && line.label)),
+        // ★ Строку сис-админа и строку «6% САМОЗАНЯТОСТЬ» сохраняем даже с нулевой суммой,
+        // чтобы не потерять переименование/включённый тумблер.
+        bonuses: adjustments.bonuses.filter(line => line.amount > 0
+            || (isSysadminBonusLine(line) && line.label)
+            || isSelfEmploymentBonus(line)),
         retouch: {
             enabled: adjustments.retouch.enabled && adjustments.retouch.count > 0,
             rate: adjustments.retouch.rate,
